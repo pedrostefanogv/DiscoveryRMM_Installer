@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Ignore synthetic test fixture in offline unit test"
+paths = ['''^linux/tests/test_installer_improvements\.sh$''']
+regexes = ['''KEY_B=valor_b_com=igual''']
