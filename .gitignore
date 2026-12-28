@@ -1,0 +1,12 @@
+# Local environment and secrets
+*.env
+!*.env.example
+.env.*
+!.env.example
+
+# Temporary files
+*.tmp
+*.log
+*.bak
+.DS_Store
+Thumbs.db
