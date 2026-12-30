@@ -87,9 +87,128 @@ load_update_defaults() {
 
 # ── Update: individual component updaters ──────────────────────────────────
 
+_repo_head_commit() {
+  local repo_dir="$1"
+  if sudo test -d "$repo_dir/.git"; then
+    sudo -u discovery-api git -C "$repo_dir" rev-parse --short=8 HEAD 2>/dev/null || true
+  fi
+}
+
+_should_rebuild_component() {
+  local label="$1"
+  local commit_before="$2"
+  local commit_after="$3"
+  local force_var="$4"
+  local force_value="${!force_var:-0}"
+
+  if [[ -n "$commit_before" && "$commit_before" == "$commit_after" && "$force_value" != "1" ]]; then
+    log "Repositorio ${label} sem alteracoes (commit ${commit_after}); pulando rebuild forcado (use ${force_var}=1 para forcar)."
+    return 1
+  fi
+  return 0
+}
+
+_api_artifact_ready() {
+  sudo -u discovery-api test -x "${DISCOVERY_API_CURRENT}/Discovery.Api" 2>/dev/null
+}
+
+_site_artifact_ready() {
+  sudo -u discovery-api test -f "${DISCOVERY_SITE_CURRENT}/index.html" 2>/dev/null
+}
+
+_site_vite_env_hash() {
+  local turnstile_enabled="false"
+  [[ "${TURNSTILE_ENABLED:-0}" == "1" ]] && turnstile_enabled="true"
+  printf '%s\n' \
+    "VITE_API_URL=${DISCOVERY_SITE_API_URL:-}" \
+    "VITE_REALTIME_PROVIDER=${DISCOVERY_SITE_REALTIME_PROVIDER:-}" \
+    "VITE_NATS_ENABLED=${DISCOVERY_SITE_NATS_ENABLED:-}" \
+    "VITE_NATS_URL=${DISCOVERY_SITE_NATS_URL:-}" \
+    "VITE_NATS_AUTH_MODE=${DISCOVERY_SITE_NATS_AUTH_MODE:-}" \
+    "VITE_AGENT_OFFLINE_FALLBACK_MS=${DISCOVERY_SITE_AGENT_OFFLINE_FALLBACK_MS:-60000}" \
+    "VITE_TURNSTILE_ENABLED=${turnstile_enabled}" \
+    "VITE_TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}" \
+    | sha256sum | awk '{print $1}'
+}
+
+_site_vite_env_stamp_file() {
+  printf '%s/.last_vite_env.sha256' "${DISCOVERY_SITE_BASE:-/opt/discovery-site}"
+}
+
+_maybe_publish_api() {
+  local commit_before="$1"
+  local commit_after="$2"
+  if ! _api_artifact_ready; then
+    log "Artefato publicado da API ausente em ${DISCOVERY_API_CURRENT}/Discovery.Api; executando build."
+    publish_api
+    return 0
+  fi
+  if _should_rebuild_component "da API" "$commit_before" "$commit_after" "DISCOVERY_FORCE_API_REBUILD"; then
+    publish_api
+    return 0
+  fi
+  return 1
+}
+
+_maybe_publish_site() {
+  local commit_before="$1"
+  local commit_after="$2"
+  local stamp_file current_hash last_hash=""
+  stamp_file="$(_site_vite_env_stamp_file)"
+  current_hash="$(_site_vite_env_hash)"
+  if sudo -u discovery-api test -f "$stamp_file" 2>/dev/null; then
+    last_hash="$(sudo -u discovery-api cat "$stamp_file" 2>/dev/null || true)"
+  fi
+
+  local need_build=0
+  if ! _site_artifact_ready; then
+    log "Artefato publicado do portal web ausente em ${DISCOVERY_SITE_CURRENT}/index.html; executando build."
+    need_build=1
+  elif [[ "$current_hash" != "$last_hash" ]]; then
+    if [[ -n "$last_hash" ]]; then
+      log "Configuracoes VITE_* do portal web foram alteradas; executando rebuild."
+    else
+      log "Stamp de configuracoes VITE_* ausente; executando build do portal web."
+    fi
+    need_build=1
+  elif _should_rebuild_component "do portal web" "$commit_before" "$commit_after" "DISCOVERY_FORCE_SITE_REBUILD"; then
+    need_build=1
+  fi
+
+  if [[ "$need_build" -eq 1 ]]; then
+    publish_site
+    printf '%s\n' "$current_hash" | sudo -u discovery-api tee "$stamp_file" >/dev/null 2>&1 || \
+      warn "Falha ao gravar stamp VITE_* em ${stamp_file} (nao-bloqueante)"
+  fi
+}
+
+_restart_api_after_update() {
+  local api_rebuilt="$1"
+  if sudo systemctl list-unit-files --no-legend discovery-api.service 2>/dev/null | grep -q .; then
+    if [[ "$api_rebuilt" -eq 1 ]]; then
+      # Health check pos-restart com rollback automatico para a release anterior.
+      if ! restart_api_with_rollback; then
+        fail "Update da API nao ficou saudavel apos o restart (rollback aplicado quando possivel)."
+      fi
+    else
+      # Sem nova release publicada: evita rollback para uma release antiga em falhas de ambiente.
+      log "API nao foi recompilada; reiniciando servico sem rollback automatico de release."
+      sudo systemctl restart discovery-api || fail "Falha ao reiniciar discovery-api"
+      wait_for_discovery_api_ready
+    fi
+  else
+    warn "Servico discovery-api nao encontrado; pulando restart"
+  fi
+}
+
 update_api() {
+  local api_commit_before="" api_commit_after="" api_rebuilt=0
+  api_commit_before="$(_repo_head_commit "$DISCOVERY_API_SOURCE")"
   clone_or_update_repo "$DISCOVERY_GIT_REPO" "$DISCOVERY_API_SOURCE"
-  publish_api
+  api_commit_after="$(_repo_head_commit "$DISCOVERY_API_SOURCE")"
+  if _maybe_publish_api "$api_commit_before" "$api_commit_after"; then
+    api_rebuilt=1
+  fi
   ensure_pdf_chromium || warn "Falha ao garantir Chromium para relatorios PDF (nao-bloqueante)"
   update_remote_access_environment_file || warn "Falha ao atualizar variaveis RemoteAccess (nao-bloqueante)"
   update_turnstile_environment_file || warn "Falha ao atualizar variaveis do Cloudflare Turnstile (nao-bloqueante)"
@@ -114,19 +233,15 @@ update_api() {
   update_object_storage_environment_file || warn "Falha ao atualizar variaveis de storage (nao-bloqueante)"
   ensure_object_storage || warn "Falha ao garantir o object storage (nao-bloqueante)"
 
-  if sudo systemctl list-unit-files --no-legend discovery-api.service 2>/dev/null | grep -q .; then
-    # Health check pos-restart com rollback automatico para a release anterior.
-    if ! restart_api_with_rollback; then
-      fail "Update da API nao ficou saudavel apos o restart (rollback aplicado quando possivel)."
-    fi
-  else
-    warn "Servico discovery-api nao encontrado; pulando restart"
-  fi
+  _restart_api_after_update "$api_rebuilt"
 }
 
 update_site() {
+  local site_commit_before="" site_commit_after=""
+  site_commit_before="$(_repo_head_commit "$DISCOVERY_SITE_SOURCE")"
   clone_or_update_repo "$DISCOVERY_SITE_GIT_REPO" "$DISCOVERY_SITE_SOURCE"
-  publish_site
+  site_commit_after="$(_repo_head_commit "$DISCOVERY_SITE_SOURCE")"
+  _maybe_publish_site "$site_commit_before" "$site_commit_after"
   if sudo systemctl list-unit-files --no-legend nginx.service 2>/dev/null | grep -q .; then
     if sudo nginx -t >/dev/null 2>&1; then
       sudo systemctl reload nginx || sudo systemctl restart nginx || warn "Falha ao recarregar nginx"
@@ -137,14 +252,19 @@ update_site() {
 }
 
 update_agent() {
+  local agent_commit_before="" agent_commit_after=""
+  agent_commit_before="$(_repo_head_commit "$DISCOVERY_AGENT_SRC")"
   clone_or_update_repo "$DISCOVERY_AGENT_GIT_REPO" "$DISCOVERY_AGENT_SRC"
+  agent_commit_after="$(_repo_head_commit "$DISCOVERY_AGENT_SRC")"
   log "Repositorio do agent atualizado em $DISCOVERY_AGENT_SRC"
-  # Revalida o CLI do Wails a partir do go.mod atualizado do agent (v2<->v3 e
-  # upgrade/downgrade de versao beta).
-  ensure_wails_toolchain
-  ensure_linux_desktop_build_deps
-  # Nao-bloqueante: falha ao disparar o rebuild do agent nao deve abortar o update.
-  _trigger_agent_rebuild_via_api || warn "Falha ao disparar rebuild do agent (nao-bloqueante)"
+  if _should_rebuild_component "do agent" "$agent_commit_before" "$agent_commit_after" "DISCOVERY_FORCE_AGENT_REBUILD"; then
+    # Revalida o CLI do Wails a partir do go.mod atualizado do agent (v2<->v3 e
+    # upgrade/downgrade de versao beta).
+    ensure_wails_toolchain
+    ensure_linux_desktop_build_deps
+    # Nao-bloqueante: falha ao disparar o rebuild do agent nao deve abortar o update.
+    _trigger_agent_rebuild_via_api || warn "Falha ao disparar rebuild do agent (nao-bloqueante)"
+  fi
 }
 
 # ── Trigger agent rebuild via the HTTP rebuild endpoint ─────────────────
@@ -327,29 +447,39 @@ _trigger_agent_rebuild_via_api() {
 }
 
 update_all_components() {
+  local api_commit_before="" api_commit_after=""
+  api_commit_before="$(_repo_head_commit "$DISCOVERY_API_SOURCE")"
   clone_or_update_repo "$DISCOVERY_GIT_REPO" "$DISCOVERY_API_SOURCE"
+  api_commit_after="$(_repo_head_commit "$DISCOVERY_API_SOURCE")"
+
+  local site_commit_before="" site_commit_after=""
+  site_commit_before="$(_repo_head_commit "$DISCOVERY_SITE_SOURCE")"
   clone_or_update_repo "$DISCOVERY_SITE_GIT_REPO" "$DISCOVERY_SITE_SOURCE"
+  site_commit_after="$(_repo_head_commit "$DISCOVERY_SITE_SOURCE")"
 
   local agent_commit_before="" agent_commit_after=""
-  if sudo test -d "$DISCOVERY_AGENT_SRC/.git"; then
-    agent_commit_before="$(sudo -u discovery-api git -C "$DISCOVERY_AGENT_SRC" rev-parse --short=8 HEAD 2>/dev/null || true)"
-  fi
+  agent_commit_before="$(_repo_head_commit "$DISCOVERY_AGENT_SRC")"
   clone_or_update_repo "$DISCOVERY_AGENT_GIT_REPO" "$DISCOVERY_AGENT_SRC"
-  if sudo test -d "$DISCOVERY_AGENT_SRC/.git"; then
-    agent_commit_after="$(sudo -u discovery-api git -C "$DISCOVERY_AGENT_SRC" rev-parse --short=8 HEAD 2>/dev/null || true)"
-  fi
+  agent_commit_after="$(_repo_head_commit "$DISCOVERY_AGENT_SRC")"
 
-  # Revalida o CLI do Wails a partir do go.mod atualizado do agent antes do rebuild.
-  ensure_wails_toolchain
-  ensure_linux_desktop_build_deps
-  publish_api
+  local should_rebuild_agent=0
+  if _should_rebuild_component "do agent" "$agent_commit_before" "$agent_commit_after" "DISCOVERY_FORCE_AGENT_REBUILD"; then
+    should_rebuild_agent=1
+    # Revalida o CLI do Wails a partir do go.mod atualizado do agent antes do rebuild.
+    ensure_wails_toolchain
+    ensure_linux_desktop_build_deps
+  fi
+  local api_rebuilt=0
+  if _maybe_publish_api "$api_commit_before" "$api_commit_after"; then
+    api_rebuilt=1
+  fi
   ensure_pdf_chromium || warn "Falha ao garantir Chromium para relatorios PDF (nao-bloqueante)"
   update_remote_access_environment_file || warn "Falha ao atualizar variaveis RemoteAccess (nao-bloqueante)"
   update_turnstile_environment_file || warn "Falha ao atualizar variaveis do Cloudflare Turnstile (nao-bloqueante)"
   sanitize_nats_callout_subject_in_env || warn "Falha ao sanitizar Nats__AuthCallout__Subject no discovery.env (nao-bloqueante)"
   # Gera o par VAPID na primeira vez (o install escreve o env, o update nao).
   ensure_vapid_environment_file || warn "Falha ao garantir o par VAPID (nao-bloqueante)"
-  publish_site
+  _maybe_publish_site "$site_commit_before" "$site_commit_after"
   # M-fix: nginx regenerado por padrao (mesmo contrato do update_api; opt-out =0).
   if [[ "${DISCOVERY_REFRESH_INFRA_CONFIG:-1}" != "0" ]]; then
     log "Atualizando infraestrutura auxiliar (Nginx) a partir do template do repo (config anterior salvo em .bak)"
@@ -360,14 +490,7 @@ update_all_components() {
   update_object_storage_environment_file || warn "Falha ao atualizar variaveis de storage (nao-bloqueante)"
   ensure_object_storage || warn "Falha ao garantir o object storage (nao-bloqueante)"
   log "Reiniciando servicos..."
-  if sudo systemctl list-unit-files --no-legend discovery-api.service 2>/dev/null | grep -q .; then
-    # Health check pos-restart com rollback automatico para a release anterior.
-    if ! restart_api_with_rollback; then
-      fail "Update nao ficou saudavel apos o restart (rollback aplicado quando possivel)."
-    fi
-  else
-    warn "Servico discovery-api nao encontrado; pulando restart"
-  fi
+  _restart_api_after_update "$api_rebuilt"
   if sudo systemctl list-unit-files --no-legend nginx.service 2>/dev/null | grep -q .; then
     if sudo nginx -t >/dev/null 2>&1; then
       sudo systemctl reload nginx || sudo systemctl restart nginx || warn "Falha ao recarregar nginx"
@@ -375,9 +498,7 @@ update_all_components() {
       warn "Configuracao do nginx invalida; reload pulado (verifique: sudo nginx -t)."
     fi
   fi
-  if [[ -n "$agent_commit_before" && "$agent_commit_before" == "$agent_commit_after" && "${DISCOVERY_FORCE_AGENT_REBUILD:-0}" != "1" ]]; then
-    log "Repositorio do agent sem alteracoes (commit ${agent_commit_after}); pulando rebuild forcado (use DISCOVERY_FORCE_AGENT_REBUILD=1 para forcar)."
-  else
+  if [[ "$should_rebuild_agent" -eq 1 ]]; then
     _trigger_agent_rebuild_via_api || warn "Falha ao disparar rebuild do agent (nao-bloqueante)"
   fi
 }
