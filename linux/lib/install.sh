@@ -717,6 +717,216 @@ ensure_winget_clone_dir() {
   fi
 }
 
+# ── Chromium / Playwright para relatorios PDF (PdfV2) ──────────────────────
+
+# Valida se o caminho aponta para um binario Chromium/Chrome executavel e NAO
+# para um wrapper/symlink de Snap (ex.: chromium-browser no Ubuntu 22.04/24.04/26.04).
+# O servico discovery-api roda com NoNewPrivileges=true e PrivateTmp=true sob
+# usuario de sistema sem login: snap-confine falha nesse ambiente.
+is_non_snap_chromium_binary() {
+  local bin="${1:-}"
+  [[ -n "$bin" ]] || return 1
+  [[ -x "$bin" ]] || sudo test -x "$bin" 2>/dev/null || return 1
+
+  local resolved=""
+  resolved="$(readlink -f "$bin" 2>/dev/null || printf '%s' "$bin")"
+  case "$bin" in /snap/*) return 1 ;; esac
+  case "$resolved" in /snap/*) return 1 ;; esac
+
+  # Wrapper shell do pacote transicional Ubuntu (ex.: #!/bin/sh ... exec /snap/bin/chromium)
+  local first_bytes=""
+  first_bytes="$(head -c 2 "$resolved" 2>/dev/null || true)"
+  if [[ "$first_bytes" == "#!" ]]; then
+    if head -n 40 "$resolved" 2>/dev/null | grep -Eq '(/snap/bin/|/usr/bin/snap|snap[[:space:]]+(run|install)|chromium is now a snap)'; then
+      return 1
+    fi
+  fi
+  return 0
+}
+
+# Detecta um binario Chromium/Chrome nativo (nao-snap) ja instalado no sistema.
+detect_system_chromium_binary() {
+  local candidate=""
+  for candidate in \
+    /usr/bin/chromium \
+    /usr/bin/chromium-browser \
+    /usr/bin/google-chrome \
+    /usr/bin/google-chrome-stable; do
+    if is_non_snap_chromium_binary "$candidate"; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Instala Chromium nativo (.deb) via apt quando disponivel (ex.: Debian amd64/arm64).
+# No Ubuntu, `chromium` nao existe no apt e `chromium-browser` e um pacote transicional
+# para Snap — nesse caso retorna 1 para que o fluxo use o fallback Playwright nativo.
+install_native_system_chromium() {
+  command -v apt-cache >/dev/null 2>&1 || return 1
+  command -v apt-get >/dev/null 2>&1 || return 1
+
+  local candidate=""
+  candidate="$(apt-cache policy chromium 2>/dev/null | awk '/Candidate:/ {print $2; exit}' || true)"
+  if [[ -z "$candidate" || "$candidate" == "(none)" || "$candidate" == *snap* ]]; then
+    return 1
+  fi
+
+  log "Instalando Chromium nativo do sistema via apt (pacote chromium ${candidate})..."
+  apt_update_once || sudo apt-get update -y || true
+  if ! sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y chromium; then
+    warn "Falha ao instalar pacote apt 'chromium'; tentando fallback Playwright."
+    return 1
+  fi
+
+  # Fontes basicas para renderizacao fiel de PDFs (best-effort).
+  local -a font_pkgs=()
+  local font_pkg=""
+  for font_pkg in fonts-liberation fonts-dejavu-core; do
+    if ! is_pkg_installed "$font_pkg" && apt-cache show "$font_pkg" >/dev/null 2>&1; then
+      font_pkgs+=("$font_pkg")
+    fi
+  done
+  if (( ${#font_pkgs[@]} > 0 )); then
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "${font_pkgs[@]}" >/dev/null 2>&1 || true
+  fi
+
+  detect_system_chromium_binary >/dev/null
+}
+
+# Fallback nativo (Ubuntu x64/ARM64 e distros sem .deb do Chromium):
+# usa o CLI do Playwright ja publicado dentro da release da API para instalar
+# dependencias de sistema (via apt) e o chromium-headless-shell no cache do
+# usuario de servico (/var/lib/discovery-api/.cache/ms-playwright).
+install_playwright_chromium_headless_shell() {
+  local api_current="${DISCOVERY_API_CURRENT:-/opt/discovery-api/current}"
+  local pw_dir="${api_current}/.playwright"
+  local pw_cli="${pw_dir}/package/cli.js"
+
+  if ! sudo -u discovery-api test -f "$pw_cli" 2>/dev/null; then
+    warn "CLI do Playwright nao encontrado em ${pw_cli}; rode publish_api antes de instalar o Chromium headless."
+    return 1
+  fi
+
+  local pw_node=""
+  local arch_dir=""
+  case "$(uname -m)" in
+    aarch64|arm64) arch_dir="linux-arm64" ;;
+    x86_64|amd64)  arch_dir="linux-x64" ;;
+  esac
+  if [[ -n "$arch_dir" ]] && sudo -u discovery-api test -x "${pw_dir}/node/${arch_dir}/node" 2>/dev/null; then
+    pw_node="${pw_dir}/node/${arch_dir}/node"
+  else
+    pw_node="$(sudo -u discovery-api find "${pw_dir}/node" -maxdepth 2 -type f -name node -perm /111 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -z "$pw_node" ]] && command -v node >/dev/null 2>&1; then
+    pw_node="$(command -v node)"
+  fi
+  if [[ -z "$pw_node" ]]; then
+    warn "Runtime Node para o CLI do Playwright nao encontrado; pulando instalacao do Chromium headless."
+    return 1
+  fi
+
+  ensure_service_user_home
+
+  # Instala dependencias de SO apenas quando o --dry-run detectar pacotes ausentes
+  # (evita apt-get update repetido em updates subsequentes).
+  local dry_out="" dry_rc=0
+  dry_out="$(sudo "$pw_node" "$pw_cli" install-deps --dry-run chromium 2>&1)" || dry_rc=$?
+  if (( dry_rc != 0 )) || printf '%s' "$dry_out" | grep -qi 'Missing system dependencies'; then
+    log "Instalando dependencias de sistema do Chromium (Playwright install-deps)..."
+    if ! sudo env DEBIAN_FRONTEND=noninteractive "$pw_node" "$pw_cli" install-deps chromium; then
+      warn "Playwright install-deps falhou; tentando instalar o headless shell mesmo assim."
+    fi
+  else
+    log "Dependencias de sistema do Chromium ja estao instaladas."
+  fi
+
+  local browsers_path="/var/lib/discovery-api/.cache/ms-playwright"
+  log "Garantindo Chromium headless (Playwright --only-shell) em ${browsers_path}..."
+  if ! sudo -u discovery-api env \
+      HOME=/var/lib/discovery-api \
+      PLAYWRIGHT_BROWSERS_PATH="$browsers_path" \
+      "$pw_node" "$pw_cli" install chromium --only-shell --no-progress; then
+    warn "Falha ao instalar Chromium headless via Playwright CLI."
+    return 1
+  fi
+
+  log "Chromium headless (Playwright) pronto para geracao de relatorios PDF."
+  return 0
+}
+
+# Garante Chromium funcional para relatorios PDF no servidor (ReportFormat.PdfV2)
+# tanto na instalacao nova quanto no processo de update:
+#   1) Preserva REPORTING_PDF_CHROMIUM_EXECUTABLE_PATH (ou chave existente no
+#      discovery.env) se apontar para um binario valido e nao-snap;
+#   2) Reutiliza Chromium/Chrome nativo ja instalado no sistema;
+#   3) Em distros com pacote .deb nativo (Debian), instala `chromium` via apt e
+#      grava Reporting__PdfChromiumExecutablePath no discovery.env;
+#   4) Em Ubuntu (x64/ARM64) onde `chromium-browser` e Snap (incompativel com
+#      NoNewPrivileges=true do systemd), instala o chromium-headless-shell nativo
+#      via Playwright CLI no cache do usuario discovery-api.
+ensure_pdf_chromium() {
+  local install_enabled="${DISCOVERY_INSTALL_PDF_CHROMIUM:-1}"
+  if [[ "$install_enabled" == "0" || "${install_enabled,,}" == "false" ]]; then
+    log "Instalacao automatica do Chromium para relatorios PDF desativada (DISCOVERY_INSTALL_PDF_CHROMIUM=${install_enabled})."
+    return 0
+  fi
+
+  local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
+  local configured_path="${REPORTING_PDF_CHROMIUM_EXECUTABLE_PATH:-}"
+  if [[ -z "$configured_path" ]] && sudo test -f "$env_file" 2>/dev/null; then
+    configured_path="$(sudo awk -F= '/^Reporting__PdfChromiumExecutablePath=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+  fi
+  configured_path="$(printf '%s' "$configured_path" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+
+  if [[ -n "$configured_path" ]]; then
+    if is_non_snap_chromium_binary "$configured_path"; then
+      log "Relatorios PDF: usando Chromium configurado em ${configured_path}."
+      REPORTING_PDF_CHROMIUM_EXECUTABLE_PATH="$configured_path"
+      if declare -F update_reporting_pdf_environment_file >/dev/null 2>&1; then
+        update_reporting_pdf_environment_file "$configured_path"
+      fi
+      return 0
+    fi
+    warn "Reporting__PdfChromiumExecutablePath (${configured_path}) ausente ou wrapper Snap; detectando/instalando alternativa compativel."
+  fi
+
+  local system_bin=""
+  if system_bin="$(detect_system_chromium_binary)"; then
+    log "Relatorios PDF: Chromium nativo detectado em ${system_bin}."
+    REPORTING_PDF_CHROMIUM_EXECUTABLE_PATH="$system_bin"
+    if declare -F update_reporting_pdf_environment_file >/dev/null 2>&1; then
+      update_reporting_pdf_environment_file "$system_bin"
+    fi
+    return 0
+  fi
+
+  if install_native_system_chromium; then
+    if system_bin="$(detect_system_chromium_binary)"; then
+      log "Relatorios PDF: Chromium nativo instalado em ${system_bin}."
+      REPORTING_PDF_CHROMIUM_EXECUTABLE_PATH="$system_bin"
+      if declare -F update_reporting_pdf_environment_file >/dev/null 2>&1; then
+        update_reporting_pdf_environment_file "$system_bin"
+      fi
+      return 0
+    fi
+  fi
+
+  log "Pacote .deb nativo 'chromium' indisponivel (ex.: Ubuntu usa Snap); instalando Chromium headless via Playwright."
+  if install_playwright_chromium_headless_shell; then
+    REPORTING_PDF_CHROMIUM_EXECUTABLE_PATH=""
+    if declare -F update_reporting_pdf_environment_file >/dev/null 2>&1; then
+      update_reporting_pdf_environment_file ""
+    fi
+    return 0
+  fi
+
+  warn "Nao foi possivel instalar o Chromium automaticamente; relatorios em 'PDF (Servidor)' podem falhar ate o binario ser disponibilizado."
+  return 1
+}
+
 create_directories() {
   log "Criando estrutura de diretorios"
   sudo install -d -m 750 -o discovery-api -g discovery-api "$DISCOVERY_API_BASE"

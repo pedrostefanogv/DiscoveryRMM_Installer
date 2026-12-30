@@ -90,6 +90,7 @@ load_update_defaults() {
 update_api() {
   clone_or_update_repo "$DISCOVERY_GIT_REPO" "$DISCOVERY_API_SOURCE"
   publish_api
+  ensure_pdf_chromium || warn "Falha ao garantir Chromium para relatorios PDF (nao-bloqueante)"
   update_remote_access_environment_file || warn "Falha ao atualizar variaveis RemoteAccess (nao-bloqueante)"
   update_turnstile_environment_file || warn "Falha ao atualizar variaveis do Cloudflare Turnstile (nao-bloqueante)"
   sanitize_nats_callout_subject_in_env || warn "Falha ao sanitizar Nats__AuthCallout__Subject no discovery.env (nao-bloqueante)"
@@ -342,6 +343,7 @@ update_all_components() {
   ensure_wails_toolchain
   ensure_linux_desktop_build_deps
   publish_api
+  ensure_pdf_chromium || warn "Falha ao garantir Chromium para relatorios PDF (nao-bloqueante)"
   update_remote_access_environment_file || warn "Falha ao atualizar variaveis RemoteAccess (nao-bloqueante)"
   update_turnstile_environment_file || warn "Falha ao atualizar variaveis do Cloudflare Turnstile (nao-bloqueante)"
   sanitize_nats_callout_subject_in_env || warn "Falha ao sanitizar Nats__AuthCallout__Subject no discovery.env (nao-bloqueante)"

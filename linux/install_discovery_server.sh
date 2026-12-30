@@ -412,6 +412,7 @@ main() {
   ensure_wails_toolchain
 
   publish_api
+  ensure_pdf_chromium || warn "Falha ao garantir Chromium para relatorios PDF (nao-bloqueante)"
   publish_site
   # RustFS local (quando escolhido): instala o servico ANTES de publicar o
   # nginx. Nao atualiza instalacao existente (versao fixada).

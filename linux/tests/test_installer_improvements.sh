@@ -29,7 +29,7 @@ BIN="$TEST_TMP/bin"
 SHIM="$TEST_TMP/shim"
 mkdir -p "$BIN" "$SHIM"
 for tool in bash sh env grep sed awk cut tr head tail sort uniq wc cat printf \
-            mktemp rm mv cp chmod chown install touch find ls dirname basename \
+            mktemp mkdir cmp rm mv cp chmod chown install touch find ls dirname basename \
             uname dpkg apt-get apt-cache tee true false sleep seq date readlink; do
   for dir in /usr/bin /bin /usr/sbin /sbin; do
     if [[ -x "$dir/$tool" ]]; then ln -sf "$dir/$tool" "$SHIM/$tool"; break; fi
@@ -397,6 +397,87 @@ pw_escaped="${ASKPASS_TEST_PW//\'/\'\\\'\'}"
 chmod 700 "$ASKPASS_TEST_FILE"
 ASKPASS_OUT="$(sh "$ASKPASS_TEST_FILE")"
 expect_eq "$ASKPASS_OUT" "$ASKPASS_TEST_PW" "askpass POSIX /bin/sh preserva senha com caracteres especiais"
+
+echo "== 14. ensure_pdf_chromium (Snap rejeitado, Debian .deb, Playwright fallback e discovery.env) =="
+# 14a. is_non_snap_chromium_binary aceita binario nativo e wrapper Debian, rejeita wrapper Snap
+NATIVE_CHROME="$TEST_TMP/fake-chromium-native"
+printf '#!/bin/sh\nexec /usr/lib/chromium/chromium "$@"\n' > "$NATIVE_CHROME"
+chmod +x "$NATIVE_CHROME"
+is_non_snap_chromium_binary "$NATIVE_CHROME" && ok "is_non_snap_chromium_binary aceita wrapper nativo Debian" || bad "deveria aceitar wrapper nativo Debian"
+
+SNAP_CHROME="$TEST_TMP/fake-chromium-snap"
+printf '#!/bin/sh\nexec /snap/bin/chromium "$@"\n' > "$SNAP_CHROME"
+chmod +x "$SNAP_CHROME"
+is_non_snap_chromium_binary "$SNAP_CHROME" && bad "deveria rejeitar wrapper Snap" || ok "is_non_snap_chromium_binary rejeita wrapper Snap"
+
+# 14b. update_reporting_pdf_environment_file persiste e limpa Reporting__PdfChromiumExecutablePath
+PDF_ENV="$TEST_TMP/pdf_reporting.env"
+cat > "$PDF_ENV" <<'ENVEOF'
+ASPNETCORE_ENVIRONMENT=Production
+OTHER_KEY=keep
+ENVEOF
+sudo() { "$@"; }
+install() { cp "${@: -2:1}" "${@: -1}"; }
+DISCOVERY_ENV_FILE="$PDF_ENV" update_reporting_pdf_environment_file "/usr/bin/chromium" >/dev/null 2>&1
+expect_eq "$(grep '^Reporting__PdfChromiumExecutablePath=' "$PDF_ENV" | cut -d= -f2-)" "/usr/bin/chromium" "update_reporting_pdf_environment_file grava caminho Chromium"
+expect_eq "$(grep '^OTHER_KEY=' "$PDF_ENV" | cut -d= -f2-)" "keep" "update_reporting_pdf_environment_file preserva outras chaves"
+
+DISCOVERY_ENV_FILE="$PDF_ENV" update_reporting_pdf_environment_file "" >/dev/null 2>&1
+if grep -q '^Reporting__PdfChromiumExecutablePath=' "$PDF_ENV"; then
+  bad "update_reporting_pdf_environment_file deveria remover chave quando vazio"
+else
+  ok "update_reporting_pdf_environment_file remove chave quando vazio (Playwright gerenciado)"
+fi
+
+# 14c. ensure_pdf_chromium em host Ubuntu (sem .deb chromium) usa Playwright CLI --only-shell
+PW_API_CURRENT="$TEST_TMP/api-current"
+mkdir -p "$PW_API_CURRENT/.playwright/node/linux-arm64" "$PW_API_CURRENT/.playwright/package"
+cat > "$PW_API_CURRENT/.playwright/node/linux-arm64/node" <<'NODE_STUB'
+#!/bin/bash
+echo "pw_node $*" >> "$TEST_TMP/pw_calls.log"
+if [[ "$*" == *"install-deps --dry-run"* ]]; then
+  echo "Missing system dependencies (1): libnss3"
+fi
+exit 0
+NODE_STUB
+chmod +x "$PW_API_CURRENT/.playwright/node/linux-arm64/node"
+touch "$PW_API_CURRENT/.playwright/package/cli.js"
+
+rm -f "$TEST_TMP/pw_calls.log"
+(
+  sudo() {
+    if [[ "$1" == "-u" ]]; then shift 2; fi
+    "$@"
+  }
+  install() { cp "${@: -2:1}" "${@: -1}"; }
+  ensure_service_user_home() { return 0; }
+  detect_system_chromium_binary() { return 1; }
+  install_native_system_chromium() { return 1; }
+  DISCOVERY_API_CURRENT="$PW_API_CURRENT"
+  DISCOVERY_ENV_FILE="$PDF_ENV"
+  DISCOVERY_INSTALL_PDF_CHROMIUM="1"
+  REPORTING_PDF_CHROMIUM_EXECUTABLE_PATH="$SNAP_CHROME"
+  ensure_pdf_chromium >/dev/null 2>&1
+)
+if grep -q 'install-deps chromium' "$TEST_TMP/pw_calls.log" \
+   && grep -q 'install chromium --only-shell --no-progress' "$TEST_TMP/pw_calls.log"; then
+  ok "ensure_pdf_chromium rejeitou Snap e instalou deps + chromium --only-shell via Playwright"
+else
+  bad "ensure_pdf_chromium nao chamou Playwright corretamente: $(cat "$TEST_TMP/pw_calls.log" 2>/dev/null || echo vazio)"
+fi
+
+# 14d. opt-out DISCOVERY_INSTALL_PDF_CHROMIUM=0 nao executa nenhuma instalacao
+rm -f "$TEST_TMP/pw_calls.log"
+(
+  DISCOVERY_INSTALL_PDF_CHROMIUM="0"
+  ensure_pdf_chromium >/dev/null 2>&1
+)
+if [[ ! -f "$TEST_TMP/pw_calls.log" ]]; then
+  ok "ensure_pdf_chromium respeita DISCOVERY_INSTALL_PDF_CHROMIUM=0"
+else
+  bad "ensure_pdf_chromium ignorou DISCOVERY_INSTALL_PDF_CHROMIUM=0"
+fi
+unset -f install
 
 echo
 if [[ "$FAILED" -eq 0 ]]; then

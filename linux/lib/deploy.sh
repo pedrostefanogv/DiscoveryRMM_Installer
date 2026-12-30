@@ -641,6 +641,16 @@ write_environment_file() {
     nats_server_public_key="$(sudo awk -F= '/^Nats__ServerPublicKey=/{sub("^[^=]*=",""); print; exit}' /etc/discovery-api/discovery.env 2>/dev/null || true)"
   fi
 
+  # Preserva caminho customizado do Chromium para relatorios PDF (se ja existir)
+  local reporting_pdf_chromium_path="${REPORTING_PDF_CHROMIUM_EXECUTABLE_PATH:-}"
+  if [[ -z "$reporting_pdf_chromium_path" ]] && sudo test -f /etc/discovery-api/discovery.env; then
+    reporting_pdf_chromium_path="$(sudo awk -F= '/^Reporting__PdfChromiumExecutablePath=/{sub("^[^=]*=",""); print; exit}' /etc/discovery-api/discovery.env 2>/dev/null || true)"
+  fi
+  local reporting_pdf_chromium_line=""
+  if [[ -n "$reporting_pdf_chromium_path" ]]; then
+    reporting_pdf_chromium_line="# ── Relatorios PDF (Chromium/Playwright) ───────────────────────────────────"$'\n'"Reporting__PdfChromiumExecutablePath=${reporting_pdf_chromium_path}"$'\n'
+  fi
+
   local old_umask; old_umask="$(umask)"
   umask 077
   local tmp_env_file; tmp_env_file="$(mktemp)"
@@ -864,7 +874,7 @@ Security__Turnstile__Enabled=$( [[ "${TURNSTILE_ENABLED:-0}" == "1" ]] && echo t
 Security__Turnstile__SiteKey=${TURNSTILE_SITE_KEY:-}
 Security__Turnstile__SecretKey=${TURNSTILE_SECRET_KEY:-}
 ${turnstile_hostname_lines}Security__Turnstile__ExpectedAction=login
-EOF
+${reporting_pdf_chromium_line}EOF
 
   [[ -s "$tmp_env_file" ]] || fail "Arquivo discovery.env gerado vazio."
   sudo install -m 640 -o root -g discovery-api "$tmp_env_file" /etc/discovery-api/discovery.env
@@ -1975,6 +1985,50 @@ EOF
   sudo install -m 640 -o root -g discovery-api "$tmp_file" "$env_file"
   rm -f "$tmp_file"
   log "Variaveis Cloudflare Turnstile atualizadas no $env_file"
+}
+
+# Persiste (ou limpa, quando vazio) Reporting__PdfChromiumExecutablePath no
+# discovery.env de forma idempotente (so regrava se houver diferenca real).
+update_reporting_pdf_environment_file() {
+  local chromium_path="${1:-${REPORTING_PDF_CHROMIUM_EXECUTABLE_PATH:-}}"
+  local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
+  if ! sudo test -f "$env_file"; then
+    log "Arquivo $env_file nao encontrado. Pulando atualizacao de Reporting__PdfChromiumExecutablePath."
+    return 0
+  fi
+
+  chromium_path="$(printf '%s' "$chromium_path" | tr -d '\r\n')"
+
+  local old_umask; old_umask="$(umask)"
+  umask 077
+  local tmp_file; tmp_file="$(mktemp)"
+  umask "$old_umask"
+  trap 'rm -f "${tmp_file:-}" 2>/dev/null || true' RETURN
+
+  if ! sudo awk '!/^Reporting__PdfChromiumExecutablePath=/ && !/^# ── Relatorios PDF \(Chromium\/Playwright\)/' "$env_file" > "$tmp_file"; then
+    rm -f "$tmp_file" 2>/dev/null || true
+    fail "Falha ao filtrar $env_file durante atualizacao de relatorios PDF."
+  fi
+
+  if [[ -n "$chromium_path" ]]; then
+    cat >> "$tmp_file" <<EOF
+# ── Relatorios PDF (Chromium/Playwright) ───────────────────────────────────
+Reporting__PdfChromiumExecutablePath=${chromium_path}
+EOF
+  fi
+
+  if sudo cmp -s "$tmp_file" "$env_file" 2>/dev/null; then
+    rm -f "$tmp_file"
+    return 0
+  fi
+
+  sudo install -m 640 -o root -g discovery-api "$tmp_file" "$env_file"
+  rm -f "$tmp_file"
+  if [[ -n "$chromium_path" ]]; then
+    log "Reporting__PdfChromiumExecutablePath=${chromium_path} atualizado no $env_file"
+  else
+    log "Reporting__PdfChromiumExecutablePath removido do $env_file (Playwright usara cache gerenciado)."
+  fi
 }
 # Persiste as variaveis do object storage no discovery.env (modo UPDATE).
 # Segue o padrao do update_remote_access_environment_file: filtra as linhas do
