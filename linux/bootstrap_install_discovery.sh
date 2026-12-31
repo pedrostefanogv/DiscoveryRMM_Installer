@@ -487,40 +487,90 @@ bootstrap_render_status_panel() {
   command -v ip >/dev/null 2>&1 && ip_addr="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}' || true)"
   [[ -z "$ip_addr" ]] && command -v hostname >/dev/null 2>&1 && ip_addr="$(hostname -I 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i !~ /^127\./) {print $i; exit}}' || true)"
 
-  local ram_line="n/d" ram_display="n/d"
+  local ram_vals="n/d" ram_pct=0 ram_ok=0
   if [[ -r /proc/meminfo ]]; then
-    ram_line="$(awk '
+    local ram_raw
+    ram_raw="$(awk '
       /^MemTotal:/ { t=$2 } /^MemAvailable:/ { a=$2 } /^MemFree:/ { f=$2 } /^Buffers:/ { b=$2 } /^Cached:/ { c=$2 }
-      END { if (t<=0) exit; if (a<=0) a=f+b+c; u=t-a; printf "%.1fG/%.1fG %d", u/1048576, t/1048576, int((u*100)/t+0.5) }' /proc/meminfo 2>/dev/null || true)"
-    if [[ -n "$ram_line" ]]; then
-      ram_display="${ram_line% *} (${ram_line##* }%) $(_bootstrap_compact_bar "${ram_line##* }" 8)"
+      END { if (t<=0) exit; if (a<=0) a=f+b+c; u=t-a; printf "%.1fG / %.1fG|%d", u/1048576, t/1048576, int((u*100)/t+0.5) }' /proc/meminfo 2>/dev/null || true)"
+    if [[ -n "$ram_raw" ]]; then
+      IFS='|' read -r ram_vals ram_pct <<< "$ram_raw"
+      ram_ok=1
     fi
   fi
 
-  local disk_target="/opt" disk_display="n/d" disk_raw=""
-  [[ -d "$disk_target" ]] || disk_target="/"
-  disk_raw="$(df -hP "$disk_target" 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5); print $3 "/" $2 "|" $4 "|" $5}' || true)"
-  if [[ -n "$disk_raw" ]]; then
-    local d_used d_free d_pct
-    IFS='|' read -r d_used d_free d_pct <<< "$disk_raw"
-    disk_display="${disk_target} ${d_used} (${d_free} livre) $(_bootstrap_compact_bar "$d_pct" 8)"
+  local cpu_pct=0 load_1m="0.00"
+  if [[ -r /proc/loadavg ]]; then
+    load_1m="$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo 0.00)"
+    if [[ "$cores" =~ ^[0-9]+$ ]] && (( cores > 0 )); then
+      cpu_pct="$(awk -v l="$load_1m" -v c="$cores" 'BEGIN { p = int((l * 100) / c + 0.5); if (p < 0) p = 0; if (p > 100) p = 100; print p }' 2>/dev/null || echo 0)"
+    fi
   fi
 
-  local thin="----------------------------------------"
+  local disk_target="/opt" disk_vals="n/d" disk_pct=0 disk_ok=0 disk_raw=""
+  [[ -d "$disk_target" ]] || disk_target="/"
+  disk_raw="$(df -hP "$disk_target" 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5); print $3 " / " $2 "|" $4 "|" $5}' || true)"
+  if [[ -n "$disk_raw" ]]; then
+    local d_used d_free
+    IFS='|' read -r d_used d_free disk_pct <<< "$disk_raw"
+    disk_vals="${disk_target} ${d_used} (${d_free})"
+    disk_ok=1
+  fi
+
+  local thin="--------------------------------------------------------"
   _bootstrap_is_utf8 && thin="────────────────────────────────────────────────────────"
+
+  local info_w=56
+  local k_short="$kernel_rel"
+  (( ${#k_short} > 26 )) && k_short="${k_short:0:25}~"
+  local cpu_text
+  cpu_text="$(printf '%s vCPU, load %s' "$cores" "$load_1m")"
+  local ram_text="$ram_vals"
+  local disk_text="$disk_vals"
+  (( ${#disk_text} > 26 )) && disk_text="${disk_text:0:25}~"
+
+  local cpu_bar ram_bar disk_bar
+  cpu_bar="$(printf '%s %3d%%' "$(_bootstrap_compact_bar "$cpu_pct" 10)" "$cpu_pct")"
+  local cpu_bar_w=17 ram_bar_w=17 disk_bar_w=17
+  if [[ "$ram_ok" -eq 1 ]]; then
+    ram_bar="$(printf '%s %3d%%' "$(_bootstrap_compact_bar "$ram_pct" 10)" "$ram_pct")"
+  else
+    ram_bar="${BS_DIM}n/d${BS_RESET}"; ram_bar_w=3
+  fi
+  if [[ "$disk_ok" -eq 1 ]]; then
+    disk_bar="$(printf '%s %3d%%' "$(_bootstrap_compact_bar "$disk_pct" 10)" "$disk_pct")"
+  else
+    disk_bar="${BS_DIM}n/d${BS_RESET}"; disk_bar_w=3
+  fi
+
+  _bs_justified_row() {
+    local lbl="$1" left="$2" right="$3" right_vis_w="$4"
+    local avail=$(( info_w - 10 - ${#left} - right_vis_w ))
+    (( avail < 2 )) && avail=2
+    local gap=""
+    printf -v gap '%*s' "$avail" ""
+    printf '%s%-9s%s %s%s%s' "$BS_CYAN" "$lbl" "$BS_RESET" "$left" "$gap" "$right"
+  }
+
+  local uptime_right="Uptime  ${uptime_str}"
+  local host_right="${host_name} (${os_pretty}, ${arch_name:-n/d})"
+  (( ${#host_right} > 46 )) && host_right="${host_right:0:45}~"
+
   local -a info_lines=(
     "${BS_BOLD}Discovery RMM${BS_RESET} ${BS_DIM}· Servidor${BS_RESET}"
     "${BS_DIM}${thin}${BS_RESET}"
-    "${BS_CYAN}Host:${BS_RESET}     ${host_name} (${os_pretty} · ${arch_name:-n/d})"
-    "${BS_CYAN}Kernel:${BS_RESET}   ${kernel_rel}  ${BS_DIM}|${BS_RESET}  ${BS_CYAN}Uptime:${BS_RESET} ${uptime_str}"
-    "${BS_CYAN}CPU:${BS_RESET}      ${cores} vCPU  ${BS_DIM}|${BS_RESET}  ${BS_CYAN}Load:${BS_RESET} ${load_str}"
-    "${BS_CYAN}RAM:${BS_RESET}      ${ram_display}"
-    "${BS_CYAN}Disco:${BS_RESET}    ${disk_display}"
+    "$(printf '%s%-9s%s %s' "$BS_CYAN" "Host" "$BS_RESET" "$host_right")"
+    "$(_bs_justified_row "Kernel" "$k_short" "${BS_CYAN}Uptime${BS_RESET}  ${uptime_str}" "${#uptime_right}")"
   )
 
   if [[ "$installed" -eq 1 ]]; then
     local branch api_commit="n/d" site_commit="n/d" svc_line="" cert_info="n/d"
     branch="$(_bootstrap_read_installed_branch)"
+    local br_plain="Branch  ${branch:-n/d} [travada]"
+    info_lines+=("$(_bs_justified_row "IP" "${ip_addr:-n/d}" "${BS_CYAN}Branch${BS_RESET}  ${branch:-n/d} ${BS_DIM}[travada]${BS_RESET}" "${#br_plain}")")
+    info_lines+=("$(_bs_justified_row "CPU" "$cpu_text" "$cpu_bar" "$cpu_bar_w")")
+    info_lines+=("$(_bs_justified_row "RAM" "$ram_text" "$ram_bar" "$ram_bar_w")")
+    info_lines+=("$(_bs_justified_row "Disco" "$disk_text" "$disk_bar" "$disk_bar_w")")
     if [[ "$EUID" -eq 0 && -d /opt/discovery-api/source/.git ]]; then
       api_commit="$(git -C /opt/discovery-api/source rev-parse --short HEAD 2>/dev/null || echo n/d)"
     elif sudo -n -u discovery-api test -d /opt/discovery-api/source/.git 2>/dev/null; then
@@ -538,7 +588,7 @@ bootstrap_render_status_panel() {
     fi
     local i
     for (( i = 0; i < ${#svcs[@]}; i++ )); do
-      svc_line+="$(_bootstrap_svc_state_badge "${svcs[$i]}" "${states[$i]:-unknown}") "
+      svc_line+="$(_bootstrap_svc_state_badge "${svcs[$i]}" "${states[$i]:-unknown}")  "
     done
     local cf_state="${states[${#svcs[@]}]:-}"
     if [[ "$cf_state" == "active" || "$cf_state" == "activating" || "$cf_state" == "reloading" ]]; then
@@ -563,11 +613,15 @@ bootstrap_render_status_panel() {
         fi
       fi
     fi
-    info_lines+=("${BS_CYAN}IP:${BS_RESET}       ${ip_addr:-n/d}  ${BS_DIM}|${BS_RESET}  ${BS_CYAN}Branch:${BS_RESET} ${branch:-n/d} ${BS_DIM}[travada]${BS_RESET}")
-    info_lines+=("${BS_CYAN}Versoes:${BS_RESET}  API ${api_commit} · Site ${site_commit} · TLS ${cert_info}")
-    info_lines+=("${BS_CYAN}Servicos:${BS_RESET} ${svc_line}")
+    info_lines+=("$(printf '%s%-9s%s API %s | Site %s | TLS %s' "$BS_CYAN" "Versoes" "$BS_RESET" "$api_commit" "$site_commit" "$cert_info")")
+    info_lines+=("$(printf '%s%-9s%s %s' "$BS_CYAN" "Servicos" "$BS_RESET" "$svc_line")")
   else
-    info_lines+=("${BS_CYAN}IP:${BS_RESET}       ${ip_addr:-n/d}  ${BS_DIM}|${BS_RESET}  ${BS_YELLOW}Nao instalado ainda${BS_RESET}")
+    local st_plain="Status  nao instalado"
+    info_lines+=("$(_bs_justified_row "IP" "${ip_addr:-n/d}" "${BS_CYAN}Status${BS_RESET}  ${BS_YELLOW}nao instalado${BS_RESET}" "${#st_plain}")")
+    info_lines+=("$(_bs_justified_row "CPU" "$cpu_text" "$cpu_bar" "$cpu_bar_w")")
+    info_lines+=("$(_bs_justified_row "RAM" "$ram_text" "$ram_bar" "$ram_bar_w")")
+    info_lines+=("$(_bs_justified_row "Disco" "$disk_text" "$disk_bar" "$disk_bar_w")")
+    info_lines+=("$(printf '%s%-9s%s %sExecute a opcao 1 para instalar a stack completa%s' "$BS_CYAN" "Dica" "$BS_RESET" "$BS_DIM" "$BS_RESET")")
   fi
 
   local cols
