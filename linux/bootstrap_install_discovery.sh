@@ -583,12 +583,12 @@ bootstrap_render_status_panel() {
     info_lines+=("$(_bs_justified_row "RAM" "$ram_text" "$ram_bar" "$ram_bar_w")")
     info_lines+=("$(_bs_justified_row "Disco" "$disk_text" "$disk_bar" "$disk_bar_w")")
     if [[ "$EUID" -eq 0 && -d /opt/discovery-api/source/.git ]]; then
-      api_commit="$(git -C /opt/discovery-api/source rev-parse --short HEAD 2>/dev/null || echo n/d)"
+      api_commit="$(git -c safe.directory='*' -C /opt/discovery-api/source rev-parse --short HEAD 2>/dev/null || echo n/d)"
     elif sudo -n -u discovery-api test -d /opt/discovery-api/source/.git 2>/dev/null; then
       api_commit="$(sudo -n -u discovery-api git -C /opt/discovery-api/source rev-parse --short HEAD 2>/dev/null || echo n/d)"
     fi
     if [[ "$EUID" -eq 0 && -d /opt/discovery-site/source/.git ]]; then
-      site_commit="$(git -C /opt/discovery-site/source rev-parse --short HEAD 2>/dev/null || echo n/d)"
+      site_commit="$(git -c safe.directory='*' -C /opt/discovery-site/source rev-parse --short HEAD 2>/dev/null || echo n/d)"
     elif sudo -n -u discovery-api test -d /opt/discovery-site/source/.git 2>/dev/null; then
       site_commit="$(sudo -n -u discovery-api git -C /opt/discovery-site/source rev-parse --short HEAD 2>/dev/null || echo n/d)"
     fi
@@ -901,12 +901,20 @@ choose_operation_mode_interactive() {
   local default_option="1"
   [[ "$installed" -eq 1 ]] && default_option="3"
 
+  local refresh_secs="${DISCOVERY_MENU_REFRESH_SECONDS:-5}"
+  [[ "$refresh_secs" =~ ^[0-9]+$ ]] || refresh_secs=5
+  local is_refresh=0
   local menu_notice=""
   while true; do
-    bootstrap_clear_screen
+    if [[ "$is_refresh" -eq 1 && -t 2 && "${TERM:-dumb}" != "dumb" && -z "${DISCOVERY_NO_CLEAR:-}" ]]; then
+      printf '\033[H' >&2
+    else
+      bootstrap_clear_screen
+    fi
+    is_refresh=0
     local heavy_line="========================================"
     if [[ -t 2 ]] && _bootstrap_is_utf8; then
-      heavy_line="══════════════════════════════════════════════════════════════════════════════"
+      heavy_line="════════════════════════════════════════════════════════════════════════════"
     fi
     printf '%s%s%s\n' "$BS_CYAN" "$heavy_line" "$BS_RESET" >&2
     bootstrap_render_status_panel "$installed"
@@ -926,17 +934,44 @@ choose_operation_mode_interactive() {
     printf '  %s5)%s Manutencao avancada (admin, MFA, TLS, limpeza, storage, Turnstile)\n' "$BS_BOLD" "$BS_RESET" >&2
     printf '  %s0)%s Sair\n' "$BS_DIM" "$BS_RESET" >&2
     bootstrap_divider
+    if (( refresh_secs > 0 )) && [[ -t 0 && -t 2 ]]; then
+      printf ' %sAtualizado %s  |  auto-refresh %ss  |  [r] atualizar agora%s\n' "$BS_DIM" "$(date +%H:%M:%S)" "$refresh_secs" "$BS_RESET" >&2
+    fi
     if [[ -n "$menu_notice" ]]; then
       printf '%s%s%s\n' "$BS_YELLOW" "$menu_notice" "$BS_RESET" >&2
       menu_notice=""
     fi
 
     local selected_option=""
-    read -r -p "Opcao [${default_option}]: " selected_option || { echo >&2; exit 0; }
+    if (( refresh_secs > 0 )) && [[ -t 0 && -t 2 ]]; then
+      local first_char="" rest_line="" read_rc=0
+      printf 'Opcao [%s]: ' "$default_option" >&2
+      [[ "${TERM:-dumb}" != "dumb" && -z "${DISCOVERY_NO_CLEAR:-}" ]] && printf '\033[J' >&2
+      IFS= read -r -t "$refresh_secs" -n 1 first_char || read_rc=$?
+      if (( read_rc > 128 )); then
+        is_refresh=1
+        continue
+      elif (( read_rc != 0 )); then
+        echo >&2
+        exit 0
+      fi
+      if [[ "$first_char" == "" || "$first_char" == $'\n' || "$first_char" == $'\r' ]]; then
+        selected_option=""
+      else
+        IFS= read -r rest_line || true
+        selected_option="${first_char}${rest_line}"
+      fi
+    else
+      read -r -p "Opcao [${default_option}]: " selected_option || { echo >&2; exit 0; }
+    fi
     selected_option="${selected_option:-$default_option}"
     selected_option="$(printf '%s' "$selected_option" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 
     case "$(printf '%s' "$selected_option" | tr '[:upper:]' '[:lower:]')" in
+      r|refresh|atualizar)
+        is_refresh=1
+        continue
+        ;;
       1|full|install|complete)
         if [[ "$installed" -eq 1 ]]; then
           printf '%sSistema ja instalado.%s Use a opcao 3 para atualizar ou a opcao 1 apenas se quiser reinstalar do zero.\n' "$BS_YELLOW" "$BS_RESET" >&2
