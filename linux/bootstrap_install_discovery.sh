@@ -823,7 +823,7 @@ bootstrap_show_server_info_paginated() {
         p3+=("$formatted") ;;
       RemoteAccess__*|RemoteDebug__*)
         p4+=("$formatted") ;;
-      ObjectStorage__*|DISCOVERY_OBJECT_STORAGE_*|RUSTFS_*|Push__*)
+      ObjectStorage__*|DISCOVERY_OBJECT_STORAGE_*|Push__*)
         p5+=("$formatted") ;;
       *)
         p1+=("$formatted") ;;

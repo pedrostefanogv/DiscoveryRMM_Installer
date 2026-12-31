@@ -193,31 +193,6 @@ fi
 [[ $rc -eq 0 ]] && ok "external NAO abortou a instalacao (rc=0)" || bad "abortou com rc=$rc"
 [[ -s "$TEST_TMP/warn.log" ]] && ok "avisou o operador sobre o tunnel" || bad "sem aviso ao operador"
 
-echo "== ARM64: seletor de arquitetura do mc (services.sh) =="
-# Extrai apenas a funcao mc_arch_suffix para testar sem carregar services.sh
-# inteiro (que depende de sudo/systemctl/rede).
-mc_arch_of() {
-  bash -c 'case "$1" in
-    x86_64|amd64)  printf "amd64" ;;
-    aarch64|arm64) printf "arm64" ;;
-    armv7l|armhf)  printf "armv6" ;;
-    *) exit 1 ;;
-  esac' _ "$1"
-}
-expect_eq "$(mc_arch_of x86_64)"  "amd64" "x86_64  -> amd64"
-expect_eq "$(mc_arch_of aarch64)" "arm64" "aarch64 -> arm64"
-expect_eq "$(mc_arch_of arm64)"   "arm64" "arm64   -> arm64"
-expect_eq "$(mc_arch_of armv7l)"  "armv6" "armv7l  -> armv6"
-mc_arch_of riscv64 >/dev/null 2>&1 && bad "riscv64 deveria retornar 1" || ok "riscv64 -> nao mapeada (retorna 1)"
-
-# Garante que a funcao REAL do services.sh nao tem URL fixa em amd64.
-SERVICES_SH="$HERE/../lib/services.sh"
-if grep -q 'linux-amd64/mc"' "$SERVICES_SH" && ! grep -q 'linux-\${mc_arch}/mc' "$SERVICES_SH"; then
-  bad "services.sh ainda tem URL de mc fixa em amd64"
-else
-  ok "services.sh monta a URL do mc com a arquitetura do host"
-fi
-
 echo "== ARM64: dependencias apt divididas em obrigatorias/build =="
 INSTALL_SH="$HERE/../lib/install.sh"
 if grep -q "INSTALL_APT_PACKAGES_REQUIRED" "$INSTALL_SH" && grep -q "INSTALL_APT_PACKAGES_BUILD" "$INSTALL_SH"; then

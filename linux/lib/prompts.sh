@@ -913,13 +913,6 @@ print_selected_configuration_summary() {
       ;;
   esac
   case "${DISCOVERY_OBJECT_STORAGE_MODE:-skip}" in
-    rustfs)
-      echo "- Storage de arquivos: RustFS local"
-      echo "  - bucket: ${DISCOVERY_OBJECT_STORAGE_BUCKET:-discovery-files}"
-      echo "  - endpoint publico: ${DISCOVERY_OBJECT_STORAGE_ENDPOINT:-<auto>}"
-      echo "  - regiao: ${DISCOVERY_OBJECT_STORAGE_REGION:-us-east-1} | versao RustFS: ${RUSTFS_VERSION:-1.0.1}"
-      echo "  - publicar bucket pelo nginx: $( [[ "${DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED:-y}" == "y" ]] && echo habilitado || echo desativado )"
-      ;;
     external)
       echo "- Storage de arquivos: provedor externo S3"
       echo "  - bucket: ${DISCOVERY_OBJECT_STORAGE_BUCKET:-}"
@@ -932,7 +925,7 @@ print_selected_configuration_summary() {
       fi
       ;;
     *)
-      echo "- Storage de arquivos: nao configurado nesta execucao"
+      echo "- Storage de arquivos: sera configurado pela interface web (provedor S3 externo)"
       ;;
   esac
   echo "- OpenAPI (contrato /openapi): $( [[ "${OPENAPI_ENABLED:-0}" == "1" ]] && echo habilitado || echo desativado )"
@@ -1062,103 +1055,40 @@ prompt_validated_value() {
   done
 }
 
-# Selecao do modo de storage. Default rustfs; valores fora de 1/2/3 (ou dos
-# nomes) sao re-perguntados em vez de derrubar o instalador.
+# Object storage local (RustFS) removido: a configuracao de provedor S3 externo
+# (AWS S3, Cloudflare R2, OCI Object Storage, MinIO externo, etc.) e feita
+# diretamente pela interface web do sistema apos a instalacao.
 prompt_object_storage_mode() {
-  if [[ -n "${DISCOVERY_OBJECT_STORAGE_MODE:-}" && "${WIZARD_REPROMPT:-0}" -eq 0 ]]; then
-    return 0
-  fi
-
-  if [[ "$NON_INTERACTIVE" -eq 1 ]]; then
-    DISCOVERY_OBJECT_STORAGE_MODE="${DISCOVERY_OBJECT_STORAGE_MODE:-rustfs}"
-    return 0
-  fi
-
-  local default_mode="${DISCOVERY_OBJECT_STORAGE_MODE:-rustfs}"
-  local input=""
-  while true; do
-    read -r -p "Storage de arquivos (1/2/3 ou rustfs/external/skip) [$default_mode]: " input
-    if is_wizard_back_input "$input"; then
-      return "${WIZARD_BACK_RC:-10}"
-    fi
-    input="${input:-$default_mode}"
-    input="$(printf '%s' "$input" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-    case "$input" in
-      1|local|rustfs) DISCOVERY_OBJECT_STORAGE_MODE="rustfs"; return 0 ;;
-      2|external|s3)  DISCOVERY_OBJECT_STORAGE_MODE="external"; return 0 ;;
-      3|skip|none)    DISCOVERY_OBJECT_STORAGE_MODE="skip"; return 0 ;;
-      *) echo "Opcao invalida: '$input'. Use 1 (RustFS local), 2 (provedor externo) ou 3 (configurar depois)." >&2 ;;
-    esac
-  done
+  DISCOVERY_OBJECT_STORAGE_MODE="${DISCOVERY_OBJECT_STORAGE_MODE:-skip}"
+  return 0
 }
 
 prompt_object_storage_configuration() {
   load_existing_object_storage_defaults
-  wizard_header "Storage de arquivos (anexos/prints)" "$(wizard_step_label "5/10" "5/10")"
-  echo "1) RustFS local      - instala o servidor de objetos nesta maquina (S3 compativel)."
-  echo "2) Provedor externo  - S3 compativel ja existente (R2/S3/MinIO/...)."
-  echo "3) Configurar depois - nao instala e nao altera nada."
-  echo "----------------------------------------"
-  prompt_object_storage_mode || return $?
+  wizard_header "Storage de arquivos (S3 externo)" "$(wizard_step_label "5/10" "5/10")"
 
-  case "$(printf '%s' "${DISCOVERY_OBJECT_STORAGE_MODE:-rustfs}" | tr '[:upper:]' '[:lower:]')" in
-    1|local|rustfs) DISCOVERY_OBJECT_STORAGE_MODE="rustfs" ;;
-    2|external|s3)  DISCOVERY_OBJECT_STORAGE_MODE="external" ;;
-    3|skip|none)    DISCOVERY_OBJECT_STORAGE_MODE="skip" ;;
-  esac
-
-  if [[ "$DISCOVERY_OBJECT_STORAGE_MODE" == "rustfs" ]]; then
-    echo
-    echo "RustFS: o bucket fica em /opt/rustfs/data e o servico escuta apenas em loopback."
-    echo "O nginx publica o caminho do bucket no MESMO host do portal (sem DNS novo)."
-    prompt_validated_value DISCOVERY_OBJECT_STORAGE_BUCKET "Nome do bucket" "discovery-files" \
-      is_valid_object_storage_bucket \
-      "Bucket invalido: use minusculas, digitos, ponto e hifen (3-63, sem comecar/terminar com ponto ou hifen)." || return $?
-    prompt_validated_value DISCOVERY_OBJECT_STORAGE_ENDPOINT \
-      "Endpoint publico do storage (host ou https://host, SEM path)" \
-      "$(resolve_object_storage_default_endpoint)" \
-      is_valid_object_storage_endpoint \
-      "Endpoint invalido: use host[:porta] ou http(s)://host[:porta], SEM path." || return $?
-    prompt_if_empty DISCOVERY_OBJECT_STORAGE_REGION "Regiao S3" 0 "us-east-1" || return $?
-    prompt_if_empty RUSTFS_VERSION "Versao do RustFS a instalar (fixa, sem auto-update)" 0 "1.0.1" || return $?
-    prompt_yes_no DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED "Publicar o bucket pelo nginx? (S/n)" "y" || return $?
-    if [[ "${NON_INTERACTIVE:-0}" -eq 0 && ( -z "${RUSTFS_SHA256:-}" || "${WIZARD_REPROMPT:-0}" -eq 1 ) ]]; then
-      local sha_input=""
-      safe_read "sha256 do pacote do RustFS (opcional, recomendado; Enter = ${RUSTFS_SHA256:-nao verificar}): " sha_input || return $?
-      if is_wizard_back_input "$sha_input"; then
-        return "${WIZARD_BACK_RC:-10}"
-      fi
-      RUSTFS_SHA256="${sha_input:-${RUSTFS_SHA256:-}}"
-    fi
-  elif [[ "$DISCOVERY_OBJECT_STORAGE_MODE" == "external" ]]; then
-    echo
-    echo "Provedor externo: informe endpoint/bucket/credenciais. Nada sera instalado nesta maquina."
-    prompt_validated_value DISCOVERY_OBJECT_STORAGE_ENDPOINT \
-      "Endpoint do storage (host ou http(s)://host[:porta], SEM path)" "" \
-      is_valid_object_storage_endpoint \
-      "Endpoint invalido: use host[:porta] ou http(s)://host[:porta], SEM path." || return $?
-    prompt_validated_value DISCOVERY_OBJECT_STORAGE_BUCKET "Nome do bucket" "" \
-      is_valid_object_storage_bucket \
-      "Bucket invalido: use minusculas, digitos, ponto e hifen (3-63, sem comecar/terminar com ponto ou hifen)." || return $?
-    prompt_if_empty DISCOVERY_OBJECT_STORAGE_REGION "Regiao S3" 0 "us-east-1" || return $?
-    prompt_if_empty DISCOVERY_OBJECT_STORAGE_ACCESS_KEY "Access key" || return $?
-    prompt_if_empty DISCOVERY_OBJECT_STORAGE_SECRET_KEY "Secret key" 1 || return $?
-    prompt_yes_no DISCOVERY_OBJECT_STORAGE_USE_PATH_STYLE "Usar path-style? (S/n)" "y" || return $?
-    prompt_yes_no DISCOVERY_OBJECT_STORAGE_SSL_VERIFY "Verificar certificado TLS do storage? (S/n)" "y" || return $?
-  else
-    log "Storage de arquivos: configuracao adiada (nada sera instalado/alterado)."
+  if [[ "${DISCOVERY_OBJECT_STORAGE_MODE:-}" == "external" ]]; then
+    log "Storage externo informado via ambiente/config (endpoint ${DISCOVERY_OBJECT_STORAGE_ENDPOINT:-?}, bucket ${DISCOVERY_OBJECT_STORAGE_BUCKET:-?})."
+    normalize_object_storage_settings
+    return 0
   fi
 
+  DISCOVERY_OBJECT_STORAGE_MODE="skip"
+  echo "O instalador nao instala mais object storage local (RustFS)."
+  echo "Apos concluir a instalacao, configure um provedor S3 externo"
+  echo "(AWS S3, Cloudflare R2, OCI Object Storage, MinIO externo, etc.)"
+  echo "diretamente pela interface web em:"
+  echo "  Configuracoes do Servidor -> Armazenamento de Objetos"
+  echo "----------------------------------------"
+  if [[ "${NON_INTERACTIVE:-0}" -eq 0 ]]; then
+    local ack=""
+    safe_read "Pressione Enter para continuar (ou 'voltar'): " ack || return $?
+    if is_wizard_back_input "$ack"; then
+      return "${WIZARD_BACK_RC:-10}"
+    fi
+  fi
   normalize_object_storage_settings
-
-  case "$DISCOVERY_OBJECT_STORAGE_MODE" in
-    rustfs)
-      log "Storage: RustFS local (endpoint ${DISCOVERY_OBJECT_STORAGE_ENDPOINT}, bucket ${DISCOVERY_OBJECT_STORAGE_BUCKET}, versao ${RUSTFS_VERSION})" ;;
-    external)
-      log "Storage: provedor externo (endpoint ${DISCOVERY_OBJECT_STORAGE_ENDPOINT}, bucket ${DISCOVERY_OBJECT_STORAGE_BUCKET})" ;;
-    *)
-      log "Storage: nao configurado nesta execucao" ;;
-  esac
+  log "Storage: sera configurado via interface web (provedor S3 externo)."
 }
 
 print_turnstile_setup_guidance() {

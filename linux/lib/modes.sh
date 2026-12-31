@@ -1185,10 +1185,9 @@ force_refresh_object_storage() {
   sudo test -f "$env_file" || fail "Arquivo de ambiente da API nao encontrado: $env_file"
 
   echo
-  echo "Regravacao FORCADA do object storage:"
+  echo "Regravacao FORCADA do object storage externo:"
   echo "- bloco de variaveis em $env_file"
   echo "- configuracao no banco (--force; o segredo do env substitui o gravado)"
-  echo "- bucket no RustFS local (quando o modo persistido for rustfs)"
   local confirm=""
   safe_read "Confirmar regravacao forcada? (s/N): " confirm || { log "Regravacao do object storage cancelada."; return 0; }
   confirm="$(trim_lower "${confirm:-n}")"
@@ -1204,21 +1203,22 @@ force_refresh_object_storage() {
   load_existing_object_storage_defaults
   normalize_object_storage_settings
 
+  case "$DISCOVERY_OBJECT_STORAGE_MODE" in
+    rustfs)
+      warn "Modo legado 'rustfs' detectado. Object storage local foi descontinuado; nada foi alterado."
+      return 0 ;;
+    external)
+      log "Storage externo: nada a criar nesta maquina." ;;
+    *)
+      log "Storage nao configurado (skip); nada a regravar no banco."
+      return 0 ;;
+  esac
+
   local before_hash after_hash
   before_hash="$(sudo sha256sum "$env_file" 2>/dev/null | awk '{print $1}' || true)"
 
   update_object_storage_environment_file || warn "Falha ao regravar as variaveis de storage (nao-bloqueante)"
   after_hash="$(sudo sha256sum "$env_file" 2>/dev/null | awk '{print $1}' || true)"
-
-  case "$DISCOVERY_OBJECT_STORAGE_MODE" in
-    rustfs)
-      create_rustfs_bucket "$DISCOVERY_OBJECT_STORAGE_BUCKET" || warn "Falha ao garantir o bucket no RustFS (nao-bloqueante)" ;;
-    external)
-      log "Storage externo: nada a criar nesta maquina." ;;
-    *)
-      log "Storage nao configurado (skip); nada a regravar no banco."
-      return ;;
-  esac
 
   if declare -F configure_object_storage_in_database >/dev/null 2>&1; then
     configure_object_storage_in_database || warn "Falha ao regravar a configuracao do storage no banco (nao-bloqueante)"

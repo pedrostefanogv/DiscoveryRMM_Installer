@@ -425,18 +425,10 @@ main() {
   publish_api
   ensure_pdf_chromium || warn "Falha ao garantir Chromium para relatorios PDF (nao-bloqueante)"
   publish_site
-  # RustFS local (quando escolhido): instala o servico ANTES de publicar o
-  # nginx. Nao atualiza instalacao existente (versao fixada).
-  if [[ "${DISCOVERY_OBJECT_STORAGE_MODE:-skip}" == "rustfs" ]]; then
-    setup_object_storage_rustfs
-  fi
-  # Persiste o bloco de storage no discovery.env AGORA: setup_object_storage_rustfs
-  # acabou de carregar as credenciais geradas em /etc/default/rustfs, e o
-  # write_environment_file (que roda antes) ainda nao as tinha. Sem esta chamada o
-  # env fica sem DISCOVERY_OBJECT_STORAGE_ACCESS_KEY/SECRET_KEY (e ObjectStorage__*),
-  # o CLI --set-object-storage grava config incompleta no banco e o console acusa
-  # "AccessKey/SecretKey obrigatorios". Nos modos update/manutencao isto ja era feito.
-  if [[ "${DISCOVERY_OBJECT_STORAGE_MODE:-skip}" != "skip" ]]; then
+  # Object storage local (RustFS) foi removido: novos servidores configuram
+  # provedor S3 externo pela interface web. Se variaveis externas vierem via
+  # --config/env, persistimos no discovery.env.
+  if [[ "${DISCOVERY_OBJECT_STORAGE_MODE:-skip}" == "external" ]]; then
     update_object_storage_environment_file
   fi
   # Update e sempre manual: remove qualquer automacao remanescente de versoes antigas.
@@ -444,8 +436,10 @@ main() {
   write_systemd_service
   write_site_proxy_config
   run_db_migrations
-  # Configuracao do storage no banco via CLI da API (segredo criptografado).
-  configure_object_storage_in_database
+  # Configuracao do storage externo no banco quando fornecida via --config/env.
+  if [[ "${DISCOVERY_OBJECT_STORAGE_MODE:-skip}" == "external" ]]; then
+    configure_object_storage_in_database
+  fi
   ensure_nats_fanout_stream
   show_summary
 }

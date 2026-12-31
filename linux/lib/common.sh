@@ -1239,7 +1239,6 @@ render_server_status_panel() {
     # Batch systemctl is-active in a single fork for fast header rendering.
     local -a svcs=(discovery-api nginx nats-server postgresql redis-server)
     local -a states=()
-    if [[ "$storage_mode" == "rustfs" ]]; then svcs+=(rustfs); fi
     if command -v systemctl >/dev/null 2>&1; then
       mapfile -t states < <(systemctl is-active "${svcs[@]}" cloudflared 2>/dev/null || true)
     fi

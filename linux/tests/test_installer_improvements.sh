@@ -362,6 +362,11 @@ if grep -q 'TURNSTILE_' "$OBJ_ENV"; then
 else
   ok "update_object_storage_environment_file sem bloco Turnstile"
 fi
+if grep -qE '^RUSTFS_|^ObjectStorage__InternalEndpoint|^DISCOVERY_OBJECT_STORAGE_INTERNAL' "$OBJ_ENV"; then
+  bad "update_object_storage_environment_file ainda grava chaves RustFS/internas"
+else
+  ok "update_object_storage_environment_file sem chaves RustFS/internas"
+fi
 
 echo "== 11. is_valid_installer_user_name rejeita contas de servico =="
 source "$LINUX_DIR/lib/installer_user.sh"

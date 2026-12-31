@@ -317,9 +317,8 @@ normalize_site_realtime_settings() {
 
 # ── Object storage (arquivos/anexos) ───────────────────────────────────────
 
-# Le valores ja persistidos (adoption em reinstall/update): env da API em
-# primeiro lugar (e a fonte de verdade para o modo escolhido) e o
-# /etc/default/rustfs para reutilizar as credenciais do RustFS ja instalado.
+# Le valores ja persistidos para provedor S3 externo. O RustFS local foi
+# descontinuado e nao e mais adotado/instalado automaticamente.
 load_existing_object_storage_defaults() {
   local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
   load_env_keys_if_unset "$env_file" \
@@ -327,80 +326,11 @@ load_existing_object_storage_defaults() {
     DISCOVERY_OBJECT_STORAGE_ENDPOINT DISCOVERY_OBJECT_STORAGE_REGION \
     DISCOVERY_OBJECT_STORAGE_ACCESS_KEY DISCOVERY_OBJECT_STORAGE_SECRET_KEY \
     DISCOVERY_OBJECT_STORAGE_USE_PATH_STYLE DISCOVERY_OBJECT_STORAGE_SSL_VERIFY \
-    DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS DISCOVERY_OBJECT_STORAGE_PORT \
-    DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED DISCOVERY_OBJECT_STORAGE_MAX_UPLOAD \
-    RUSTFS_VERSION RUSTFS_ADDRESS RUSTFS_DATA_DIR
-
-  if sudo test -f /etc/default/rustfs; then
-    local rust_access rust_secret
-    rust_access="$(sudo awk -F= '/^RUSTFS_ACCESS_KEY=/{sub("^[^=]*=","");print;exit}' /etc/default/rustfs 2>/dev/null || true)"
-    rust_secret="$(sudo awk -F= '/^RUSTFS_SECRET_KEY=/{sub("^[^=]*=","");print;exit}' /etc/default/rustfs 2>/dev/null || true)"
-    [[ -z "${DISCOVERY_OBJECT_STORAGE_ACCESS_KEY:-}" && -n "$rust_access" ]] && DISCOVERY_OBJECT_STORAGE_ACCESS_KEY="$rust_access"
-    [[ -z "${DISCOVERY_OBJECT_STORAGE_SECRET_KEY:-}" && -n "$rust_secret" ]] && DISCOVERY_OBJECT_STORAGE_SECRET_KEY="$rust_secret"
-  fi
-
-  # ADOPTION: RustFS instalado nesta maquina mas modo nao persistido (env antigo).
-  # Sem esta inferencia o update trataria como "skip": nao publicaria o caminho do
-  # bucket no nginx nem garantiria a configuracao no banco. Nao instala nem
-  # atualiza nada — apenas reconhece o que ja existe.
-  local current_mode="${DISCOVERY_OBJECT_STORAGE_MODE:-}"
-  current_mode="$(printf '%s' "$current_mode" | tr '[:upper:]' '[:lower:]')"
-  if [[ -z "$current_mode" || "$current_mode" == "skip" ]]; then
-    if sudo test -x /opt/rustfs/bin/rustfs \
-       && sudo systemctl list-unit-files --no-legend rustfs.service >/dev/null 2>&1; then
-      DISCOVERY_OBJECT_STORAGE_MODE="rustfs"
-      log "Storage: RustFS detectado nesta maquina; adotando o modo rustfs (sem instalar/atualizar)."
-    fi
-  fi
-}
-
-# Endpoint default do storage: o MESMO host do portal (o path do bucket entra
-# pelo location do nginx). Usa o dominio do certificado quando existe (HTTPS
-# confiavel); caso contrario cai para o host interno em HTTP.
-resolve_object_storage_default_endpoint() {
-  # Le do shell E do discovery.env: no modo UPDATE o shell nao tem as variaveis
-  # de dominio (elas vivem no env) e a derivacao falhava com "Nao foi possivel
-  # derivar o endpoint do RustFS". Loopback e sempre descartado (agente/
-  # navegador nao alcancam o localhost do servidor).
-  local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
-  _os_env() { sudo awk -F= -v k="$1" '$1==k{sub("^[^=]*=","");print;exit}' "$env_file" 2>/dev/null || true; }
-
-  local candidate https_host=""
-  for candidate in \
-    "$(_os_env ZEROSSL_CERT_DOMAIN)" "$(_os_env LETSENCRYPT_CERT_DOMAIN)" \
-    "${ZEROSSL_CERT_DOMAIN:-}" "${LETSENCRYPT_CERT_DOMAIN:-}" \
-    "$(_os_env Authentication__Fido2__ServerDomain)" \
-    "$(_os_env EXTERNAL_API_HOST)" "${EXTERNAL_API_HOST:-}"; do
-    candidate="$(normalize_host_without_scheme "$candidate")"
-    case "$candidate" in
-      ""|localhost|127.*|0.0.0.0|[::1]|::1) continue ;;
-      *) https_host="$candidate"; break ;;
-    esac
-  done
-  if [[ -n "$https_host" ]]; then
-    printf 'https://%s' "$https_host"
-    return
-  fi
-
-  local internal_host=""
-  for candidate in "$(_os_env INTERNAL_API_HOST)" "${INTERNAL_API_HOST:-}"; do
-    candidate="$(normalize_host_without_scheme "$candidate")"
-    case "$candidate" in
-      ""|localhost|127.*|0.0.0.0|[::1]|::1) continue ;;
-      *) internal_host="$candidate"; break ;;
-    esac
-  done
-  if [[ -n "$internal_host" ]]; then
-    printf 'http://%s' "$internal_host"
-    return
-  fi
-  printf ''
+    DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS
 }
 
 normalize_object_storage_settings() {
-  # Endpoint PUBLICO persistido como loopback (ex.: "https://localhost" gerado
-  # por um update antigo) e inutil: agentes/navegadores nao alcancam. Limpa para
-  # a derivacao abaixo recalcular o host correto.
+  # Endpoint PUBLICO persistido como loopback e inutil para agentes/navegadores.
   case "$(printf '%s' "${DISCOVERY_OBJECT_STORAGE_ENDPOINT:-}" | tr '[:upper:]' '[:lower:]')" in
     *localhost*|*127.0.0.1*|*0.0.0.0*|*\[::1\]*) DISCOVERY_OBJECT_STORAGE_ENDPOINT="" ;;
   esac
@@ -408,31 +338,20 @@ normalize_object_storage_settings() {
   local raw_mode="${DISCOVERY_OBJECT_STORAGE_MODE:-skip}"
   raw_mode="$(printf '%s' "$raw_mode" | tr '[:upper:]' '[:lower:]')"
   case "$raw_mode" in
-    1|local|rustfs)    DISCOVERY_OBJECT_STORAGE_MODE="rustfs" ;;
-    2|external|s3)     DISCOVERY_OBJECT_STORAGE_MODE="external" ;;
-    3|skip|none|"")    DISCOVERY_OBJECT_STORAGE_MODE="skip" ;;
-    *) fail "DISCOVERY_OBJECT_STORAGE_MODE invalido: $raw_mode (use rustfs, external ou skip)" ;;
+    1|local|rustfs)
+      DISCOVERY_OBJECT_STORAGE_MODE="rustfs"
+      warn "Modo legado 'rustfs' detectado: object storage local foi descontinuado. Os dados em /opt/rustfs/data nao serao tocados; migre para um provedor S3 externo pela interface web."
+      return 0 ;;
+    2|external|s3)  DISCOVERY_OBJECT_STORAGE_MODE="external" ;;
+    3|skip|none|"") DISCOVERY_OBJECT_STORAGE_MODE="skip" ;;
+    *) fail "DISCOVERY_OBJECT_STORAGE_MODE invalido: $raw_mode (use external ou skip)" ;;
   esac
 
-  DISCOVERY_OBJECT_STORAGE_PORT="${DISCOVERY_OBJECT_STORAGE_PORT:-9000}"
-  RUSTFS_VERSION="${RUSTFS_VERSION:-1.0.1}"
-  RUSTFS_ADDRESS="${RUSTFS_ADDRESS:-127.0.0.1:${DISCOVERY_OBJECT_STORAGE_PORT}}"
-  RUSTFS_DATA_DIR="${RUSTFS_DATA_DIR:-/opt/rustfs/data}"
   DISCOVERY_OBJECT_STORAGE_BUCKET="${DISCOVERY_OBJECT_STORAGE_BUCKET:-discovery-files}"
   DISCOVERY_OBJECT_STORAGE_REGION="${DISCOVERY_OBJECT_STORAGE_REGION:-us-east-1}"
   DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS="${DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS:-24}"
-  DISCOVERY_OBJECT_STORAGE_MAX_UPLOAD="${DISCOVERY_OBJECT_STORAGE_MAX_UPLOAD:-64m}"
-  DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED="${DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED:-y}"
   DISCOVERY_OBJECT_STORAGE_SSL_VERIFY="${DISCOVERY_OBJECT_STORAGE_SSL_VERIFY:-true}"
-  # S3-compativeis (RustFS/MinIO/R2) usam path-style; AWS S3 puro usa
-  # virtual-hosted e o proprio SDK resolve pelo host. O valor aqui documenta a
-  # intencao e e gravado no banco.
   DISCOVERY_OBJECT_STORAGE_USE_PATH_STYLE="${DISCOVERY_OBJECT_STORAGE_USE_PATH_STYLE:-true}"
-
-  case "$DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED" in
-    1|y|yes|true|on|Y|YES) DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED="y" ;;
-    *) DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED="n" ;;
-  esac
 
   if [[ "$DISCOVERY_OBJECT_STORAGE_MODE" == "skip" ]]; then
     return 0
@@ -440,21 +359,10 @@ normalize_object_storage_settings() {
 
   [[ "$DISCOVERY_OBJECT_STORAGE_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] \
     || fail "DISCOVERY_OBJECT_STORAGE_BUCKET invalido: $DISCOVERY_OBJECT_STORAGE_BUCKET (minusculas, digitos, ponto e hifen; 3-63)"
-  [[ "$DISCOVERY_OBJECT_STORAGE_PORT" =~ ^[0-9]{2,5}$ ]] \
-    || fail "DISCOVERY_OBJECT_STORAGE_PORT invalido: $DISCOVERY_OBJECT_STORAGE_PORT"
   [[ "$DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS" =~ ^[0-9]+$ ]] \
     || fail "DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS invalido: $DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS"
 
-  if [[ "$DISCOVERY_OBJECT_STORAGE_MODE" == "rustfs" && -z "${DISCOVERY_OBJECT_STORAGE_ENDPOINT:-}" ]]; then
-    DISCOVERY_OBJECT_STORAGE_ENDPOINT="$(resolve_object_storage_default_endpoint)"
-  fi
-  if [[ "$DISCOVERY_OBJECT_STORAGE_MODE" == "rustfs" && -z "${DISCOVERY_OBJECT_STORAGE_ENDPOINT:-}" ]]; then
-    fail "Nao foi possivel derivar o endpoint do RustFS; informe DISCOVERY_OBJECT_STORAGE_ENDPOINT (host ou http(s)://host, sem path)."
-  fi
-
   if [[ -n "${DISCOVERY_OBJECT_STORAGE_ENDPOINT:-}" ]]; then
-    # O banco guarda host[:porta] (com ou sem scheme): um path quebraria a
-    # assinatura das URLs pre-assinadas e e rejeitado pelo proprio backend.
     [[ "$DISCOVERY_OBJECT_STORAGE_ENDPOINT" =~ ^(https?://)?[A-Za-z0-9.-]+(:[0-9]{2,5})?$ ]] \
       || fail "DISCOVERY_OBJECT_STORAGE_ENDPOINT deve ser host[:porta] ou http(s)://host[:porta], sem path: $DISCOVERY_OBJECT_STORAGE_ENDPOINT"
   fi

@@ -830,10 +830,8 @@ RemoteDebug__InitialGraceSeconds=${REMOTE_DEBUG_INITIAL_GRACE_SECONDS:-60}
 RemoteDebug__KeepAliveSeconds=${REMOTE_DEBUG_KEEP_ALIVE_SECONDS:-60}
 RemoteDebug__KeepAliveTimeoutSeconds=${REMOTE_DEBUG_KEEP_ALIVE_TIMEOUT_SECONDS:-300}
 # >>> DISCOVERY_OBJECT_STORAGE_BEGIN
-# ── Object storage (anexos/prints) ────────────────────────────────────────
-# DISCOVERY_OBJECT_STORAGE_MODE: rustfs (instalado nesta maquina), external
-# (S3-compativel externo) ou skip. O endpoint guardado no banco e apenas
-# host[:porta]; o caminho do bucket e publicado pelo nginx no mesmo host.
+# ── Object storage externo (S3-compativel: AWS S3 / R2 / OCI / MinIO) ──────
+# RustFS local foi removido; configure um provedor externo pela interface web.
 DISCOVERY_OBJECT_STORAGE_MODE=${DISCOVERY_OBJECT_STORAGE_MODE:-skip}
 DISCOVERY_OBJECT_STORAGE_BUCKET=${DISCOVERY_OBJECT_STORAGE_BUCKET:-discovery-files}
 DISCOVERY_OBJECT_STORAGE_ENDPOINT=${DISCOVERY_OBJECT_STORAGE_ENDPOINT:-}
@@ -843,27 +841,6 @@ DISCOVERY_OBJECT_STORAGE_SECRET_KEY=${DISCOVERY_OBJECT_STORAGE_SECRET_KEY:-}
 DISCOVERY_OBJECT_STORAGE_USE_PATH_STYLE=${DISCOVERY_OBJECT_STORAGE_USE_PATH_STYLE:-true}
 DISCOVERY_OBJECT_STORAGE_SSL_VERIFY=${DISCOVERY_OBJECT_STORAGE_SSL_VERIFY:-true}
 DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS=${DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS:-24}
-DISCOVERY_OBJECT_STORAGE_PORT=${DISCOVERY_OBJECT_STORAGE_PORT:-9000}
-DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED=${DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED:-y}
-DISCOVERY_OBJECT_STORAGE_MAX_UPLOAD=${DISCOVERY_OBJECT_STORAGE_MAX_UPLOAD:-64m}
-RUSTFS_VERSION=${RUSTFS_VERSION:-1.0.1}
-RUSTFS_ADDRESS=${RUSTFS_ADDRESS:-127.0.0.1:9000}
-RUSTFS_DATA_DIR=${RUSTFS_DATA_DIR:-/opt/rustfs/data}
-# Modo interno (RustFS do servidor): o CLI --set-object-storage grava o flag no
-# banco e a API usa os ObjectStorage__* abaixo. No modo interno o SERVIDOR opera
-# por loopback e as URLs pre-assinadas sao assinadas com o endpoint publico (o
-# host que o agent/navegador alcanca).
-DISCOVERY_OBJECT_STORAGE_INTERNAL=$( [[ "${DISCOVERY_OBJECT_STORAGE_MODE:-skip}" == "rustfs" ]] && echo true || echo false )
-ObjectStorage__Mode=$( [[ "${DISCOVERY_OBJECT_STORAGE_MODE:-skip}" == "rustfs" ]] && echo internal || echo database )
-ObjectStorage__InternalEndpoint=http://127.0.0.1:${DISCOVERY_OBJECT_STORAGE_PORT:-9000}
-ObjectStorage__PublicEndpoint=${DISCOVERY_OBJECT_STORAGE_ENDPOINT:-}
-ObjectStorage__Bucket=${DISCOVERY_OBJECT_STORAGE_BUCKET:-discovery-files}
-ObjectStorage__Region=${DISCOVERY_OBJECT_STORAGE_REGION:-us-east-1}
-ObjectStorage__AccessKey=${DISCOVERY_OBJECT_STORAGE_ACCESS_KEY:-}
-ObjectStorage__SecretKey=${DISCOVERY_OBJECT_STORAGE_SECRET_KEY:-}
-ObjectStorage__UsePathStyle=${DISCOVERY_OBJECT_STORAGE_USE_PATH_STYLE:-true}
-ObjectStorage__SslVerify=${DISCOVERY_OBJECT_STORAGE_SSL_VERIFY:-true}
-ObjectStorage__UrlTtlHours=${DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS:-24}
 # <<< DISCOVERY_OBJECT_STORAGE_END
 # ── Cloudflare Turnstile (CAPTCHA no login) ────────────────────────────────
 TURNSTILE_ENABLED=${TURNSTILE_ENABLED:-0}
@@ -1268,49 +1245,14 @@ write_site_proxy_config() {
     fi
   fi
 
-# ── Object storage: publica o caminho do bucket no MESMO host do portal ──
-  # O endpoint guardado no banco e apenas host[:porta]; o bucket entra como
-  # primeiro segmento do path (path-style), entao basta um location ^~ /bucket/.
-  local object_storage_location=""
-  local os_mode os_bucket os_max_upload
-  # Infere o modo quando o env ainda nao tem a chave (adoption de RustFS ja
-  # instalado): sem isso o location do bucket so apareceria no update seguinte.
-  load_existing_object_storage_defaults
-  os_mode="$(printf '%s' "${DISCOVERY_OBJECT_STORAGE_MODE:-$(_env_key DISCOVERY_OBJECT_STORAGE_MODE)}" | tr '[:upper:]' '[:lower:]')"
-  os_mode="${os_mode:-skip}"
-  os_bucket="${DISCOVERY_OBJECT_STORAGE_BUCKET:-$(_env_key DISCOVERY_OBJECT_STORAGE_BUCKET)}"
-  os_max_upload="${DISCOVERY_OBJECT_STORAGE_MAX_UPLOAD:-$(_env_key DISCOVERY_OBJECT_STORAGE_MAX_UPLOAD)}"
-  os_max_upload="${os_max_upload:-64m}"
-  local os_nginx_enabled="${DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED:-$(_env_key DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED)}"
-  os_nginx_enabled="${os_nginx_enabled:-y}"
-
-  if [[ "$os_mode" == "rustfs" && "$os_nginx_enabled" == "y" && -n "$os_bucket" ]]; then
-    # Heredoc CITADO: o bloco tem variaveis do NGINX ($host, $remote_addr...) e
-    # com <<EOF o shell tentaria expandi-las — com `set -u` isso abortava o
-    # write_site_proxy_config ("host: unbound variable") e o location nunca era
-    # gerado. O bucket/limite entram por placeholder, substituidos logo abaixo.
-    object_storage_location="$(cat <<'OSEOF'
-  location ^~ /__OS_BUCKET__/ {
-    proxy_pass http://discovery_object_storage_backend;
-    proxy_http_version 1.1;
-    # SigV4 assina o Host: NAO reescrever para o upstream (invalidaria a URL).
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    # Upload/download de arquivo: sem buffer em disco e com timeout longo.
-    proxy_request_buffering off;
-    proxy_buffering off;
-    client_max_body_size __OS_MAX_UPLOAD__;
-    proxy_read_timeout 300s;
-    proxy_send_timeout 300s;
-  }
-OSEOF
-)"
-    object_storage_location="${object_storage_location//__OS_BUCKET__/$os_bucket}"
-    object_storage_location="${object_storage_location//__OS_MAX_UPLOAD__/$os_max_upload}"
-  elif [[ "$os_mode" == "rustfs" ]]; then
-    warn "RustFS configurado (bucket ${os_bucket:-definido}) mas a publicacao pelo nginx esta desativada (DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED=${os_nginx_enabled}). URLs pre-assinadas so funcionam na rede interna."
+  # Se o servidor legado ainda usa RustFS local, preserva o config do nginx
+  # intacto para nao derrubar anexos/URLs pre-assinadas antes da migracao.
+  local os_mode_legacy="" os_obj_mode_legacy=""
+  os_mode_legacy="$(printf '%s' "${DISCOVERY_OBJECT_STORAGE_MODE:-$(_env_key DISCOVERY_OBJECT_STORAGE_MODE)}" | tr '[:upper:]' '[:lower:]')"
+  os_obj_mode_legacy="$(printf '%s' "$(_env_key ObjectStorage__Mode)" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$os_mode_legacy" == "rustfs" || "$os_obj_mode_legacy" == "internal" ]] && sudo test -f /etc/nginx/sites-available/discovery-rmm; then
+    warn "Modo legado 'rustfs' detectado: preservando /etc/nginx/sites-available/discovery-rmm atual para nao quebrar URLs pre-assinadas antes da migracao para S3 externo."
+    return 0
   fi
   [[ -f "$NGINX_TEMPLATE_PATH" ]] || fail "Template Nginx nao encontrado: $NGINX_TEMPLATE_PATH"
 
@@ -1372,7 +1314,6 @@ HTTP2_EOF
     -v discovery_site_current="$DISCOVERY_SITE_CURRENT" \
     -v nats_ws_port="${NATS_WS_PORT:-8081}" \
     -v redirect_rules="$redirect_rules" \
-    -v object_storage_location="$object_storage_location" \
     -v agent_mtls_directives="$agent_mtls_directives" \
     -v https_listen_directives="$https_listen_directives" \
     '{
@@ -1389,12 +1330,6 @@ HTTP2_EOF
       }
       if ($0 ~ /__AGENT_MTLS_DIRECTIVES__/) {
         if (length(agent_mtls_directives) > 0) { printf "%s\n", agent_mtls_directives }
-        next
-      }
-      # Storage: mesmo bloco de location nos dois vhosts (443 e 80). No vhost 80
-      # ele vem ANTES do redirect para http:// pre-assinado nao passar por 301.
-      if ($0 ~ /__OBJECT_STORAGE_LOCATION__/ || $0 ~ /__OBJECT_STORAGE_LOCATION_PORT80__/) {
-        if (length(object_storage_location) > 0) { printf "%s\n", object_storage_location }
         next
       }
       print
@@ -2051,6 +1986,12 @@ update_object_storage_environment_file() {
   load_existing_object_storage_defaults
   normalize_object_storage_settings
 
+  # Nao sobrescreve env de servidores legados ainda em modo rustfs.
+  if [[ "${DISCOVERY_OBJECT_STORAGE_MODE:-skip}" == "rustfs" ]]; then
+    warn "Modo legado 'rustfs' detectado em $env_file; mantendo bloco de object storage intacto ate migracao para S3 externo."
+    return 0
+  fi
+
   # Filtra o bloco anterior pelo par de marcadores (BEGIN/END) e, por
   # compatibilidade, tambem as chaves soltas e o cabecalho de comentario das
   # versoes antigas (que acumulava comentario a cada update). Isso deixa o
@@ -2077,10 +2018,8 @@ update_object_storage_environment_file() {
 
   cat >> "$tmp_file" <<EOF
 # >>> DISCOVERY_OBJECT_STORAGE_BEGIN
-# ── Object storage (anexos/prints) ────────────────────────────────────────
-# DISCOVERY_OBJECT_STORAGE_MODE: rustfs (instalado nesta maquina), external
-# (S3-compativel externo) ou skip. O endpoint guardado no banco e apenas
-# host[:porta]; o caminho do bucket e publicado pelo nginx no mesmo host.
+# ── Object storage externo (S3-compativel: AWS S3 / R2 / OCI / MinIO) ──────
+# RustFS local foi removido; configure um provedor externo pela interface web.
 DISCOVERY_OBJECT_STORAGE_MODE=${DISCOVERY_OBJECT_STORAGE_MODE:-skip}
 DISCOVERY_OBJECT_STORAGE_BUCKET=${DISCOVERY_OBJECT_STORAGE_BUCKET:-discovery-files}
 DISCOVERY_OBJECT_STORAGE_ENDPOINT=${DISCOVERY_OBJECT_STORAGE_ENDPOINT:-}
@@ -2090,27 +2029,6 @@ DISCOVERY_OBJECT_STORAGE_SECRET_KEY=${DISCOVERY_OBJECT_STORAGE_SECRET_KEY:-}
 DISCOVERY_OBJECT_STORAGE_USE_PATH_STYLE=${DISCOVERY_OBJECT_STORAGE_USE_PATH_STYLE:-true}
 DISCOVERY_OBJECT_STORAGE_SSL_VERIFY=${DISCOVERY_OBJECT_STORAGE_SSL_VERIFY:-true}
 DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS=${DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS:-24}
-DISCOVERY_OBJECT_STORAGE_PORT=${DISCOVERY_OBJECT_STORAGE_PORT:-9000}
-DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED=${DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED:-y}
-DISCOVERY_OBJECT_STORAGE_MAX_UPLOAD=${DISCOVERY_OBJECT_STORAGE_MAX_UPLOAD:-64m}
-RUSTFS_VERSION=${RUSTFS_VERSION:-1.0.1}
-RUSTFS_ADDRESS=${RUSTFS_ADDRESS:-127.0.0.1:${DISCOVERY_OBJECT_STORAGE_PORT:-9000}}
-RUSTFS_DATA_DIR=${RUSTFS_DATA_DIR:-/opt/rustfs/data}
-# Modo interno (RustFS do servidor): o CLI --set-object-storage grava o flag no
-# banco e a API usa os ObjectStorage__* abaixo. No modo interno o SERVIDOR opera
-# por loopback e as URLs pre-assinadas sao assinadas com o endpoint publico (o
-# host que o agent/navegador alcanca).
-DISCOVERY_OBJECT_STORAGE_INTERNAL=$( [[ "${DISCOVERY_OBJECT_STORAGE_MODE:-skip}" == "rustfs" ]] && echo true || echo false )
-ObjectStorage__Mode=$( [[ "${DISCOVERY_OBJECT_STORAGE_MODE:-skip}" == "rustfs" ]] && echo internal || echo database )
-ObjectStorage__InternalEndpoint=http://127.0.0.1:${DISCOVERY_OBJECT_STORAGE_PORT:-9000}
-ObjectStorage__PublicEndpoint=${DISCOVERY_OBJECT_STORAGE_ENDPOINT:-}
-ObjectStorage__Bucket=${DISCOVERY_OBJECT_STORAGE_BUCKET:-discovery-files}
-ObjectStorage__Region=${DISCOVERY_OBJECT_STORAGE_REGION:-us-east-1}
-ObjectStorage__AccessKey=${DISCOVERY_OBJECT_STORAGE_ACCESS_KEY:-}
-ObjectStorage__SecretKey=${DISCOVERY_OBJECT_STORAGE_SECRET_KEY:-}
-ObjectStorage__UsePathStyle=${DISCOVERY_OBJECT_STORAGE_USE_PATH_STYLE:-true}
-ObjectStorage__SslVerify=${DISCOVERY_OBJECT_STORAGE_SSL_VERIFY:-true}
-ObjectStorage__UrlTtlHours=${DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS:-24}
 # <<< DISCOVERY_OBJECT_STORAGE_END
 EOF
 
@@ -2383,18 +2301,12 @@ show_summary() {
     echo "- Update do SO: desabilitado nos updates manuais (DISCOVERY_APPLY_SYSTEM_UPDATES=0)"
   fi
   local summary_storage_mode="${DISCOVERY_OBJECT_STORAGE_MODE:-skip}"
-  if [[ "$summary_storage_mode" != "skip" ]]; then
-    echo "- Storage de objetos: ${summary_storage_mode}"
+  if [[ "$summary_storage_mode" == "external" ]]; then
+    echo "- Storage de objetos: provedor externo S3"
     [[ -n "${DISCOVERY_OBJECT_STORAGE_ENDPOINT:-}" ]] && echo "- Storage endpoint: ${DISCOVERY_OBJECT_STORAGE_ENDPOINT}"
     [[ -n "${DISCOVERY_OBJECT_STORAGE_BUCKET:-}" ]] && echo "- Storage bucket: ${DISCOVERY_OBJECT_STORAGE_BUCKET}"
-    if [[ "$summary_storage_mode" == "rustfs" ]]; then
-      echo "- RustFS: versao ${RUSTFS_VERSION:-} | servico rustfs | dados em ${RUSTFS_DATA_DIR:-/opt/rustfs/data}"
-      if [[ "${DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED:-y}" == "y" ]]; then
-        echo "- Storage publicado no nginx: /${DISCOVERY_OBJECT_STORAGE_BUCKET:-}/ (mesmo host do portal, URLs pre-assinadas)"
-      fi
-    fi
   else
-    echo "- Storage de objetos: nao configurado (ajuste pelo console ou por Discovery.Api --set-object-storage)"
+    echo "- Storage de objetos: configure um provedor S3 externo pela interface web (Configuracoes do Servidor -> Armazenamento de Objetos)"
   fi
   echo
 
