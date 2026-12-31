@@ -27,6 +27,7 @@ Uso: install_discovery_server.sh [OPCOES]
 
 Opcoes:
   --mode <modo>        Define o modo: full | nats | update | upgrade | maintenance
+  --lang <idioma>      Define o idioma do assistente: en-US | pt-BR (ou en | pt)
   --update-stack       Atalho para --mode update (atualiza repos, rebuild e restart)
   --update-nats-config Atalho para --mode nats (reconfigura apenas NATS/JetStream)
   --maintenance        Atalho para --mode maintenance (menu de manutencao avancada)
@@ -50,6 +51,10 @@ while [[ $# -gt 0 ]]; do
     --mode)
       INSTALL_MODE="${2:-}"
       [[ -n "$INSTALL_MODE" ]] || { echo "Parametro --mode exige valor (full|nats|update|upgrade|maintenance)" >&2; exit 1; }
+      shift 2 ;;
+    --lang|-l)
+      DISCOVERY_INSTALLER_LANG="${2:-}"
+      [[ -n "$DISCOVERY_INSTALLER_LANG" ]] || { echo "Parametro --lang exige valor (en|pt|en-US|pt-BR)" >&2; exit 1; }
       shift 2 ;;
     *)
       echo "Parametro invalido: $1" >&2; exit 1 ;;
@@ -78,6 +83,8 @@ GITHUB_PAT="${GITHUB_PAT:-}"
 # â”€â”€ Source library modules in dependency order â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # shellcheck source=lib/common.sh
 source "$LIB_DIR/common.sh"
+# shellcheck source=lib/i18n.sh
+source "$LIB_DIR/i18n.sh"
 # shellcheck source=lib/normalize.sh
 source "$LIB_DIR/normalize.sh"
 # shellcheck source=lib/install.sh
@@ -100,6 +107,7 @@ source "$LIB_DIR/modes.sh"
 initialize_log_context_from_requested_mode
 validate_host_os
 require_cmd sudo
+init_installer_language
 
 # Se executado como root, cria/reutiliza um usuario comum com sudo e reexecuta
 # o instalador como esse usuario (a instalacao nao fica presa ao root).

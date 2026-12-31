@@ -526,19 +526,19 @@ select_operation_mode() {
 
   local menu_notice=""
   while true; do
-    wizard_header "Modo de Operacao" ""
+    wizard_header "$(t menu_mode_title)" ""
     render_server_status_panel
-    echo "Escolha o que sera executado neste momento:"
+    echo "$(t menu_prompt_intro)"
     if [[ "$installed" -eq 1 ]]; then
-      printf '  %s1)%s Instalacao completa (API + portal web + Postgres + NATS + servicos) %s[ja instalado]%s\n' "$UI_BOLD" "$UI_RESET" "$UI_YELLOW" "$UI_RESET"
+      printf '  %s1)%s %s %s%s%s\n' "$UI_BOLD" "$UI_RESET" "$(t menu_opt_1)" "$UI_YELLOW" "$(t menu_opt_1_installed)" "$UI_RESET"
     else
-      printf '  %s1)%s Instalacao completa (API + portal web + Postgres + NATS + servicos)\n' "$UI_BOLD" "$UI_RESET"
+      printf '  %s1)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t menu_opt_1)"
     fi
-    printf '  %s2)%s Atualizar somente configuracao do NATS (inclui issuer/auth_callout)\n' "$UI_BOLD" "$UI_RESET"
-    printf '  %s3)%s Atualizar instalacao existente (repositorios + rebuild API/portal + restart servicos)\n' "$UI_BOLD" "$UI_RESET"
-    printf '  %s4)%s Ver dados do servidor (instalacao atual, usuario, chaves e certificados)\n' "$UI_BOLD" "$UI_RESET"
-    printf '  %s5)%s Manutencao avancada (admin, MFA, TLS, limpeza, storage, Turnstile)\n' "$UI_BOLD" "$UI_RESET"
-    printf '  %s0)%s Sair\n' "$UI_DIM" "$UI_RESET"
+    printf '  %s2)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t menu_opt_2)"
+    printf '  %s3)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t menu_opt_3)"
+    printf '  %s4)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t menu_opt_4)"
+    printf '  %s5)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t menu_opt_5)"
+    printf '  %s0)%s %s\n' "$UI_DIM" "$UI_RESET" "$(t menu_opt_0)"
     ui_divider
     if [[ -n "$menu_notice" ]]; then
       printf '%s%s%s\n' "$UI_YELLOW" "$menu_notice" "$UI_RESET"
@@ -613,11 +613,11 @@ print_server_installation_data() {
   fi
 
   local -a page_titles=(
-    "Geral & Operacao"
-    "NATS & Realtime"
-    "Seguranca, TLS & Auth"
-    "Acesso Remoto & Debug"
-    "Storage & Web Push"
+    "$(t info_tab_1)"
+    "$(t info_tab_2)"
+    "$(t info_tab_3)"
+    "$(t info_tab_4)"
+    "$(t info_tab_5)"
   )
   local -a p1=() p2=() p3=() p4=() p5=()
 

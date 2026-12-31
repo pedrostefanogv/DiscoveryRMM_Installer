@@ -487,12 +487,13 @@ unset -f install
 echo "== 15. Sourcing completo na ordem do instalador + declare -F criticos =="
 (
   # shellcheck disable=SC1090
-  for mod in common.sh normalize.sh install.sh services.sh certs.sh prompts.sh installer_user.sh deploy.sh modes.sh; do
+  for mod in common.sh i18n.sh normalize.sh install.sh services.sh certs.sh prompts.sh installer_user.sh deploy.sh modes.sh; do
     source "$LINUX_DIR/lib/$mod"
   done
   for fn in remove_selfupdate_automation cleanup_all run_update_stage print_update_summary \
             render_discovery_logo_lines is_valid_install_branch_syntax _is_non_full_installer_mode \
-            init_installer_log_file tui_viewport_start tui_viewport_stop validate_nats_security_inputs; do
+            init_installer_log_file tui_viewport_start tui_viewport_stop validate_nats_security_inputs \
+            t normalize_installer_lang load_installer_lang_catalog init_installer_language; do
     declare -F "$fn" >/dev/null 2>&1 || exit 1
   done
 ) && ok "todas as funcoes criticas existem apos sourcing em ordem" || bad "funcao critica ausente apos sourcing em ordem"
@@ -609,6 +610,30 @@ MASK_RE='PASSWORD|PASSWD|SEED|TOKEN|SECRET|EAB|HMAC|SIGNINGKEY|CONNECTIONSTRINGS
 echo "== 23. _strip_ansi remove sequencias SGR e modo privado DEC (?25h) =="
 CLEAN_ANSI="$(printf '\033[36mhello\033[0m\033[?25h' | _strip_ansi)"
 expect_eq "$CLEAN_ANSI" "hello" "_strip_ansi remove SGR e ?25h"
+
+echo "== 24. i18n: normalize_installer_lang, catalogo pt-BR/en-US e paridade de chaves =="
+# shellcheck source=../lib/i18n.sh
+source "$LINUX_DIR/lib/i18n.sh"
+expect_eq "$(normalize_installer_lang "en")" "en-US" "en -> en-US"
+expect_eq "$(normalize_installer_lang "1")" "en-US" "1 -> en-US"
+expect_eq "$(normalize_installer_lang "pt")" "pt-BR" "pt -> pt-BR"
+expect_eq "$(normalize_installer_lang "2")" "pt-BR" "2 -> pt-BR"
+expect_eq "$(normalize_installer_lang "invalid")" "" "invalid -> empty"
+
+load_installer_lang_catalog "en-US"
+expect_eq "$(t menu_mode_title)" "Operation Mode" "t() em en-US traduz menu_mode_title"
+expect_eq "$(t menu_opt_3_locked dev)" "Update existing installation (locked branch: dev)" "t() em en-US formata placeholders"
+
+load_installer_lang_catalog "pt-BR"
+expect_eq "$(t menu_mode_title)" "Modo de Operacao" "t() em pt-BR traduz menu_mode_title"
+
+PT_KEYS="$(grep -oE '\[[a-z0-9_]+\]=' "$LINUX_DIR/lib/i18n/pt-BR.sh" | sort)"
+EN_KEYS="$(grep -oE '\[[a-z0-9_]+\]=' "$LINUX_DIR/lib/i18n/en-US.sh" | sort)"
+if [[ "$PT_KEYS" == "$EN_KEYS" ]]; then
+  ok "paridade 100% de chaves entre pt-BR.sh e en-US.sh"
+else
+  bad "divergencia de chaves entre pt-BR.sh e en-US.sh"
+fi
 
 echo
 if [[ "$FAILED" -eq 0 ]]; then

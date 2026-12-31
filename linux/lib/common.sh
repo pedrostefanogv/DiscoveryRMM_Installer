@@ -350,6 +350,14 @@ tui_viewport_stop() {
   fi
 }
 
+# Fallback seguro caso common.sh seja carregado isoladamente em testes sem i18n.sh.
+if ! declare -F t >/dev/null 2>&1; then
+  t() {
+    local _k="$1"; shift
+    if (( $# > 0 )); then printf '%s' "$*"; else printf '%s' "$_k"; fi
+  }
+fi
+
 set_log_context() {
   local context="${1:-install}"
   LOG_CONTEXT="$context"
@@ -568,15 +576,15 @@ _render_wizard_header() {
   {
     printf '%s%s%s\n' "$UI_CYAN" "$heavy_line" "$UI_RESET"
     if [[ -n "$step_label" ]]; then
-      printf ' %sDiscovery RMM%s %s· Etapa %s%s\n' "$UI_BOLD" "$UI_RESET" "$UI_DIM" "$step_label" "$UI_RESET"
+      printf ' %sDiscovery RMM%s %s· %s%s\n' "$UI_BOLD" "$UI_RESET" "$UI_DIM" "$(t hdr_step "$step_label")" "$UI_RESET"
     else
-      printf ' %sDiscovery RMM%s %s· Assistente%s\n' "$UI_BOLD" "$UI_RESET" "$UI_DIM" "$UI_RESET"
+      printf ' %sDiscovery RMM%s %s· %s%s\n' "$UI_BOLD" "$UI_RESET" "$UI_DIM" "$(t hdr_assistant)" "$UI_RESET"
     fi
     printf '%s%s%s\n' "$UI_DIM" "$thin_line" "$UI_RESET"
     printf ' %s%s%s\n' "$UI_BOLD" "$title" "$UI_RESET"
     printf '%s%s%s\n' "$UI_DIM" "$thin_line" "$UI_RESET"
     if [[ "${NON_INTERACTIVE:-0}" -eq 0 && "${WIZARD_SHOW_BACK_HINT:-0}" -eq 1 ]]; then
-      printf ' %sDica: digite '\''voltar'\'' (ou '\''<'\'') para retornar a etapa anterior.%s\n' "$UI_DIM" "$UI_RESET"
+      printf ' %s%s%s\n' "$UI_DIM" "$(t hdr_back_hint)" "$UI_RESET"
     fi
   } >&"$fd"
 }
@@ -1378,25 +1386,29 @@ render_server_status_panel() {
   (( ${#host_right} > 46 )) && host_right="${host_right:0:45}~"
 
   local -a info_lines=()
-  info_lines+=("${UI_BOLD}Discovery RMM${UI_RESET} ${UI_DIM}· Servidor${UI_RESET}")
+  info_lines+=("${UI_BOLD}Discovery RMM${UI_RESET} ${UI_DIM}· $(t dash_server)${UI_RESET}")
   info_lines+=("${UI_DIM}${thin}${UI_RESET}")
-  info_lines+=("$(printf '%s%-9s%s %s' "$UI_CYAN" "Host" "$UI_RESET" "$host_right")")
-  info_lines+=("$(_fmt_justified_row "Kernel" "$k_short" "${UI_CYAN}Uptime${UI_RESET}  ${uptime_str}" "${#uptime_right}")")
+  info_lines+=("$(printf '%s%-9s%s %s' "$UI_CYAN" "$(t dash_host)" "$UI_RESET" "$host_right")")
+  info_lines+=("$(_fmt_justified_row "$(t dash_kernel)" "$k_short" "${UI_CYAN}$(t dash_uptime)${UI_RESET}  ${uptime_str}" "${#uptime_right}")")
   if [[ "$installed" -eq 1 ]]; then
-    local br_plain="Branch  ${branch:-n/d} [travada]"
-    info_lines+=("$(_fmt_justified_row "IP" "${ip_addr:-n/d}" "${UI_CYAN}Branch${UI_RESET}  ${branch:-n/d} ${UI_DIM}[travada]${UI_RESET}" "${#br_plain}")")
+    local br_lock_lbl
+    br_lock_lbl="$(t dash_locked)"
+    local br_plain="$(t dash_branch)  ${branch:-n/d} ${br_lock_lbl}"
+    info_lines+=("$(_fmt_justified_row "$(t dash_ip)" "${ip_addr:-n/d}" "${UI_CYAN}$(t dash_branch)${UI_RESET}  ${branch:-n/d} ${UI_DIM}${br_lock_lbl}${UI_RESET}" "${#br_plain}")")
   else
-    local st_plain="Status  nao instalado"
-    info_lines+=("$(_fmt_justified_row "IP" "${ip_addr:-n/d}" "${UI_CYAN}Status${UI_RESET}  ${UI_YELLOW}nao instalado${UI_RESET}" "${#st_plain}")")
+    local st_val
+    st_val="$(t dash_not_installed)"
+    local st_plain="$(t dash_status)  ${st_val}"
+    info_lines+=("$(_fmt_justified_row "$(t dash_ip)" "${ip_addr:-n/d}" "${UI_CYAN}$(t dash_status)${UI_RESET}  ${UI_YELLOW}${st_val}${UI_RESET}" "${#st_plain}")")
   fi
-  info_lines+=("$(_fmt_justified_row "CPU" "$cpu_text" "$cpu_bar" "$cpu_bar_w")")
-  info_lines+=("$(_fmt_justified_row "RAM" "$ram_text" "$ram_bar" "$ram_bar_w")")
-  info_lines+=("$(_fmt_justified_row "Disco" "$disk_text" "$disk_bar" "$disk_bar_w")")
+  info_lines+=("$(_fmt_justified_row "$(t dash_cpu)" "$cpu_text" "$cpu_bar" "$cpu_bar_w")")
+  info_lines+=("$(_fmt_justified_row "$(t dash_ram)" "$ram_text" "$ram_bar" "$ram_bar_w")")
+  info_lines+=("$(_fmt_justified_row "$(t dash_disk)" "$disk_text" "$disk_bar" "$disk_bar_w")")
   if [[ "$installed" -eq 1 ]]; then
-    info_lines+=("$(printf '%s%-9s%s API %s | Site %s | TLS %s | TS %s' "$UI_CYAN" "Versoes" "$UI_RESET" "$api_commit" "$site_commit" "$cert_info" "$turnstile_label")")
-    info_lines+=("$(printf '%s%-9s%s %s' "$UI_CYAN" "Servicos" "$UI_RESET" "$svc_line")")
+    info_lines+=("$(printf '%s%-9s%s API %s | Site %s | TLS %s | TS %s' "$UI_CYAN" "$(t dash_versions)" "$UI_RESET" "$api_commit" "$site_commit" "$cert_info" "$turnstile_label")")
+    info_lines+=("$(printf '%s%-9s%s %s' "$UI_CYAN" "$(t dash_services)" "$UI_RESET" "$svc_line")")
   else
-    info_lines+=("$(printf '%s%-9s%s %sExecute a opcao 1 para instalar a stack completa%s' "$UI_CYAN" "Dica" "$UI_RESET" "$UI_DIM" "$UI_RESET")")
+    info_lines+=("$(printf '%s%-9s%s %s%s%s' "$UI_CYAN" "$(t dash_tip)" "$UI_RESET" "$UI_DIM" "$(t dash_install_hint)" "$UI_RESET")")
   fi
 
   local cols

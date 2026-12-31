@@ -515,15 +515,15 @@ prompt_update_scope() {
 
   local menu_notice=""
   while true; do
-    wizard_header_stderr "Escopo do update" "Update"
-    echo "Escolha quais componentes atualizar:" >&2
-    printf '  %s1)%s Tudo (API + portal web + agent)\n' "$UI_BOLD" "$UI_RESET" >&2
-    printf '  %s2)%s Somente API (backend .NET)\n' "$UI_BOLD" "$UI_RESET" >&2
-    printf '  %s3)%s Somente portal web (frontend)\n' "$UI_BOLD" "$UI_RESET" >&2
-    printf '  %s4)%s Somente agent (repositorio do instalador Windows + rebuild via API sem downtime)\n' "$UI_BOLD" "$UI_RESET" >&2
+    wizard_header_stderr "$(t upd_scope_title)" "Update"
+    echo "$(t upd_scope_intro)" >&2
+    printf '  %s1)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t upd_scope_1)" >&2
+    printf '  %s2)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t upd_scope_2)" >&2
+    printf '  %s3)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t upd_scope_3)" >&2
+    printf '  %s4)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t upd_scope_4)" >&2
     echo >&2
-    printf '  %s0)%s Voltar ao menu anterior\n' "$UI_DIM" "$UI_RESET" >&2
-    printf ' %sDica: digite '\''0'\'', '\''voltar'\'' (ou '\''<'\'') para retornar ao menu anterior.%s\n' "$UI_DIM" "$UI_RESET" >&2
+    printf '  %s0)%s %s\n' "$UI_DIM" "$UI_RESET" "$(t upd_scope_0)" >&2
+    printf ' %s%s%s\n' "$UI_DIM" "$(t upd_scope_hint)" "$UI_RESET" >&2
     ui_divider 2
     if [[ -n "$menu_notice" ]]; then
       printf '%s%s%s\n' "$UI_YELLOW" "$menu_notice" "$UI_RESET" >&2
@@ -531,7 +531,7 @@ prompt_update_scope() {
     fi
 
     local selected_option=""
-    if ! safe_read "Opcao [1]: " selected_option; then
+    if ! safe_read "$(t menu_prompt_option 1)" selected_option; then
       return "${WIZARD_BACK_RC:-10}"
     fi
     if is_wizard_back_input "$selected_option"; then
@@ -632,11 +632,11 @@ print_update_summary() {
   printf '\n'
   ui_divider
   if (( final_rc == 0 )); then
-    printf ' %s%sResumo do update%s %s(escopo: %s · branch: %s)%s\n' \
-      "$UI_BOLD" "$UI_GREEN" "$UI_RESET" "$UI_DIM" "$update_scope" "${DISCOVERY_GIT_BRANCH:-n/d}" "$UI_RESET"
+    printf ' %s%s%s%s %s(%s)%s\n' \
+      "$UI_BOLD" "$UI_GREEN" "$(t upd_summary_ok)" "$UI_RESET" "$UI_DIM" "$(t upd_summary_meta "$update_scope" "${DISCOVERY_GIT_BRANCH:-n/d}")" "$UI_RESET"
   else
-    printf ' %s%sResumo do update — FALHA (codigo %s)%s %s(escopo: %s)%s\n' \
-      "$UI_BOLD" "$UI_RED" "$final_rc" "$UI_RESET" "$UI_DIM" "$update_scope" "$UI_RESET"
+    printf ' %s%s%s%s %s(%s)%s\n' \
+      "$UI_BOLD" "$UI_RED" "$(t upd_summary_fail "$final_rc")" "$UI_RESET" "$UI_DIM" "$(t upd_summary_meta "$update_scope" "${DISCOVERY_GIT_BRANCH:-n/d}")" "$UI_RESET"
   fi
   ui_divider
 
@@ -653,7 +653,7 @@ print_update_summary() {
   done
 
   if [[ -n "${DISCOVERY_INSTALLER_LOG_FILE:-}" ]]; then
-    printf '\n  %sLog completo:%s %s\n' "$UI_DIM" "$UI_RESET" "$DISCOVERY_INSTALLER_LOG_FILE"
+    printf '\n  %s%s%s %s\n' "$UI_DIM" "$(t upd_full_log)" "$UI_RESET" "$DISCOVERY_INSTALLER_LOG_FILE"
   fi
   ui_divider
 }
@@ -696,17 +696,17 @@ apply_stack_update_only() {
   UPDATE_STAGE_RESULTS=()
   UPDATE_STAGE_INDEX=0
   local -a stage_labels=(
-    "Preparando permissoes do JetStream"
-    "Pacotes do SO (opt-in)"
-    "Configuracoes e dependencias"
-    "Garantindo servico NATS ativo"
-    "Atualizando componentes (${update_scope})"
-    "Revalidando JetStream"
+    "$(t upd_stage_jetstream_pre)"
+    "$(t upd_stage_os)"
+    "$(t upd_stage_defaults)"
+    "$(t upd_stage_nats)"
+    "$(t upd_stage_components "$update_scope")"
+    "$(t upd_stage_jetstream_post)"
   )
   UPDATE_STAGE_TOTAL="${#stage_labels[@]}"
 
   if tui_viewport_supported; then
-    tui_viewport_start "Discovery RMM · Atualizacao" "escopo: ${update_scope}" "${stage_labels[@]}" || true
+    tui_viewport_start "$(t upd_viewport_title)" "scope: ${update_scope}" "${stage_labels[@]}" || true
   fi
 
   local stage_rc=0
@@ -742,7 +742,7 @@ apply_stack_update_only() {
 
   if [[ "${NON_INTERACTIVE:-0}" -eq 0 && "${DISCOVERY_RETURN_TO_MENU:-0}" -eq 1 ]]; then
     local _pause=""
-    safe_read "Pressione Enter para voltar ao menu principal..." _pause || true
+    safe_read "$(t upd_return_menu)" _pause || true
     return "${WIZARD_BACK_RC:-10}"
   fi
 
@@ -1039,7 +1039,7 @@ print_recover_admin_help() {
 
 pause_maintenance_menu() {
   echo
-  echo "Pressione Enter para voltar ao menu de manutencao..."
+  echo "$(t maint_pause)"
   read -r _ || true
 }
 
@@ -1058,28 +1058,28 @@ apply_maintenance_mode() {
 
   local menu_notice=""
   while true; do
-    wizard_header "Manutencao avancada" ""
+    wizard_header "$(t maint_title)" ""
     render_server_status_panel
-    ui_section "Acesso & Contas Admin"
-    printf '  %s1)%s Resetar senha + MFA de um usuario (reativa e cria se ausente)\n' "$UI_BOLD" "$UI_RESET"
-    printf '  %s2)%s Resetar senha mantendo MFA (reativa e cria se ausente)\n' "$UI_BOLD" "$UI_RESET"
-    printf '  %s3)%s Resetar SOMENTE o MFA (senha inalterada, usuario deve existir)\n' "$UI_BOLD" "$UI_RESET"
-    printf '  %s4)%s Recriar/garantir admin padrao (login admin, senha automatica, reset MFA)\n' "$UI_BOLD" "$UI_RESET"
-    printf '  %s5)%s Ver ajuda completa do recover-admin\n' "$UI_BOLD" "$UI_RESET"
+    ui_section "$(t maint_sec_admin)"
+    printf '  %s1)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t maint_opt_1)"
+    printf '  %s2)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t maint_opt_2)"
+    printf '  %s3)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t maint_opt_3)"
+    printf '  %s4)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t maint_opt_4)"
+    printf '  %s5)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t maint_opt_5)"
 
-    ui_section "Seguranca & TLS"
-    printf '  %s6)%s Trocar provedor de certificado TLS (self-signed/ZeroSSL/Let'\''s Encrypt)\n' "$UI_BOLD" "$UI_RESET"
-    printf ' %s10)%s Configurar Cloudflare Turnstile (CAPTCHA no login: ativar/desativar e chaves)\n' "$UI_BOLD" "$UI_RESET"
+    ui_section "$(t maint_sec_tls)"
+    printf '  %s6)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t maint_opt_6)"
+    printf ' %s10)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t maint_opt_10)"
 
-    ui_section "Armazenamento & Disco"
-    printf '  %s7)%s Limpeza de dados (builds antigos, temp, journal, cache)\n' "$UI_BOLD" "$UI_RESET"
-    printf '  %s8)%s Regravar/atualizar a configuracao do object storage (forcado)\n' "$UI_BOLD" "$UI_RESET"
+    ui_section "$(t maint_sec_disk)"
+    printf '  %s7)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t maint_opt_7)"
+    printf '  %s8)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t maint_opt_8)"
 
-    ui_section "Build & Atualizacoes"
-    printf '  %s9)%s Configuracoes avancadas de build e update (incremental, SO, branch, retencao)\n' "$UI_BOLD" "$UI_RESET"
+    ui_section "$(t maint_sec_build)"
+    printf '  %s9)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t maint_opt_9)"
 
     echo
-    printf '  %sv)%s Voltar ao menu principal   %s0)%s Sair\n' "$UI_DIM" "$UI_RESET" "$UI_DIM" "$UI_RESET"
+    printf '  %sv)%s %s   %s0)%s %s\n' "$UI_DIM" "$UI_RESET" "$(t maint_back)" "$UI_DIM" "$UI_RESET" "$(t maint_exit)"
     ui_divider
     if [[ -n "$menu_notice" ]]; then
       printf '%s%s%s\n' "$UI_YELLOW" "$menu_notice" "$UI_RESET"
@@ -1361,15 +1361,15 @@ switch_tls_provider() {
 data_cleanup_menu() {
   local menu_notice=""
   while true; do
-    wizard_header "Limpeza de dados" "Manutencao"
-    echo "Selecione o que deseja limpar:"
-    printf '  %s1)%s Builds antigos do agente (agent-update-builds)\n' "$UI_BOLD" "$UI_RESET"
-    printf '  %s2)%s Journal do systemd (logs do systemd-journald)\n' "$UI_BOLD" "$UI_RESET"
-    printf '  %s3)%s Cache do Go build (GOCACHE)\n' "$UI_BOLD" "$UI_RESET"
-    printf '  %s4)%s Temp files (/tmp e staging)\n' "$UI_BOLD" "$UI_RESET"
-    printf '  %sT)%s TODOS os itens de uma vez\n' "$UI_BOLD" "$UI_RESET"
+    wizard_header "$(t clean_title)" "$(t maint_title)"
+    echo "$(t clean_intro)"
+    printf '  %s1)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t clean_opt_1)"
+    printf '  %s2)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t clean_opt_2)"
+    printf '  %s3)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t clean_opt_3)"
+    printf '  %s4)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t clean_opt_4)"
+    printf '  %sT)%s %s\n' "$UI_BOLD" "$UI_RESET" "$(t clean_opt_t)"
     echo
-    printf '  %s0)%s Voltar\n' "$UI_DIM" "$UI_RESET"
+    printf '  %s0)%s %s\n' "$UI_DIM" "$UI_RESET" "$(t clean_back)"
     ui_divider
     if [[ -n "$menu_notice" ]]; then
       printf '%s%s%s\n' "$UI_YELLOW" "$menu_notice" "$UI_RESET"
@@ -1377,7 +1377,7 @@ data_cleanup_menu() {
     fi
 
     local selected_option=""
-    if ! safe_read "Opcao [0]: " selected_option; then
+    if ! safe_read "$(t menu_prompt_option 0)" selected_option; then
       return 0
     fi
     if is_wizard_back_input "$selected_option"; then
@@ -1578,26 +1578,28 @@ configure_update_build_settings() {
         }' "$env_file" 2>/dev/null || true)
     fi
 
-    local clean_label="${UI_YELLOW}Limpo (1)${UI_RESET}"
-    [[ "$cur_clean" == "0" ]] && clean_label="${UI_GREEN}Incremental (0)${UI_RESET}"
-    local os_label="${UI_GREEN}Ativo (1)${UI_RESET}"
-    [[ "$cur_os_updates" == "0" ]] && os_label="${UI_DIM}Desativado (0)${UI_RESET}"
-    local nginx_label="${UI_GREEN}Sim (1)${UI_RESET}"
-    [[ "$cur_nginx" == "0" ]] && nginx_label="${UI_DIM}Nao (0)${UI_RESET}"
-    local cgo_label="${UI_GREEN}Ativo (1)${UI_RESET}"
-    [[ "$cur_cgo" == "0" ]] && cgo_label="${UI_DIM}Desativado (0)${UI_RESET}"
+    local clean_label="${UI_YELLOW}$(t adv_val_clean)${UI_RESET}"
+    [[ "$cur_clean" == "0" ]] && clean_label="${UI_GREEN}$(t adv_val_inc)${UI_RESET}"
+    local os_label="${UI_GREEN}$(t adv_val_on)${UI_RESET}"
+    [[ "$cur_os_updates" == "0" ]] && os_label="${UI_DIM}$(t adv_val_off)${UI_RESET}"
+    local nginx_label="${UI_GREEN}$(t adv_val_yes)${UI_RESET}"
+    [[ "$cur_nginx" == "0" ]] && nginx_label="${UI_DIM}$(t adv_val_no)${UI_RESET}"
+    local cgo_label="${UI_GREEN}$(t adv_val_on)${UI_RESET}"
+    [[ "$cur_cgo" == "0" ]] && cgo_label="${UI_DIM}$(t adv_val_off)${UI_RESET}"
+    local cur_lang="${DISCOVERY_INSTALLER_LANG:-$(_read_env_or_default "DISCOVERY_INSTALLER_LANG" "pt-BR")}"
 
-    wizard_header "Configuracoes avancadas de build e update" "Manutencao"
-    printf ' %sArquivo:%s %s\n\n' "$UI_DIM" "$UI_RESET" "$env_file"
-    printf '  %s1)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "Modo de build (API/portal/Go)" "$clean_label"
-    printf '  %s2)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "Updates automaticos do SO (apt)" "$os_label"
-    printf '  %s3)%s %-49s %s%s%s\n' "$UI_BOLD" "$UI_RESET" "Canal/branch de update [travada]" "$UI_CYAN" "$cur_branch" "$UI_RESET"
-    printf '  %s4)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "Regenerar config do Nginx no update" "$nginx_label"
-    printf '  %s5)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "Releases antigas mantidas para rollback" "$cur_keep"
-    printf '  %s6)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "Timeout de espera do rebuild do agente (s)" "$cur_timeout"
-    printf '  %s7)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "CGO_ENABLED no build do agente (HW/OpenH264)" "$cgo_label"
+    wizard_header "$(t adv_title)" "$(t maint_title)"
+    printf ' %s%s%s %s\n\n' "$UI_DIM" "$(t adv_file)" "$UI_RESET" "$env_file"
+    printf '  %s1)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "$(t adv_opt_1)" "$clean_label"
+    printf '  %s2)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "$(t adv_opt_2)" "$os_label"
+    printf '  %s3)%s %-49s %s%s%s\n' "$UI_BOLD" "$UI_RESET" "$(t adv_opt_3)" "$UI_CYAN" "$cur_branch" "$UI_RESET"
+    printf '  %s4)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "$(t adv_opt_4)" "$nginx_label"
+    printf '  %s5)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "$(t adv_opt_5)" "$cur_keep"
+    printf '  %s6)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "$(t adv_opt_6)" "$cur_timeout"
+    printf '  %s7)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "$(t adv_opt_7)" "$cgo_label"
+    printf '  %s8)%s %-49s %s%s%s\n' "$UI_BOLD" "$UI_RESET" "$(t adv_opt_8)" "$UI_CYAN" "$cur_lang" "$UI_RESET"
     echo
-    printf '  %s0)%s Voltar\n' "$UI_DIM" "$UI_RESET"
+    printf '  %s0)%s %s\n' "$UI_DIM" "$UI_RESET" "$(t adv_back)"
     ui_divider
     if [[ -n "$menu_notice" ]]; then
       printf '%s%s%s\n' "$UI_CYAN" "$menu_notice" "$UI_RESET"
@@ -1605,7 +1607,7 @@ configure_update_build_settings() {
     fi
 
     local opt=""
-    safe_read "Opcao [0]: " opt || break
+    safe_read "$(t menu_prompt_option 0)" opt || break
     if is_wizard_back_input "$opt"; then
       break
     fi
@@ -1696,6 +1698,20 @@ configure_update_build_settings() {
         else
           menu_notice="[aviso] CGO_ENABLED do build do agente: Desativado (0) — o agente sai SEM encoder de hardware/OpenH264."
         fi
+        ;;
+      8)
+        local new_lang="en-US"
+        [[ "$cur_lang" == "en-US" ]] && new_lang="pt-BR"
+        _persist_env_updates "DISCOVERY_INSTALLER_LANG" "$new_lang"
+        DISCOVERY_INSTALLER_LANG="$new_lang"
+        export DISCOVERY_INSTALLER_LANG
+        if declare -F save_installer_lang_pref >/dev/null 2>&1; then
+          save_installer_lang_pref "$new_lang" || true
+        fi
+        if declare -F load_installer_lang_catalog >/dev/null 2>&1; then
+          load_installer_lang_catalog "$new_lang"
+        fi
+        menu_notice="$(t adv_lang_updated "$new_lang")"
         ;;
       0)
         break

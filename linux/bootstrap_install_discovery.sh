@@ -283,6 +283,7 @@ exec_installer() {
     "DISCOVERY_FROM_BOOTSTRAP=1"
     "DISCOVERY_DOTNET_RUNTIME=${DISCOVERY_DOTNET_RUNTIME:-}"
     "DISCOVERY_INSTALLER_REF=$INSTALLER_REF"
+    "DISCOVERY_INSTALLER_LANG=${DISCOVERY_INSTALLER_LANG:-pt-BR}"
     "DISCOVERY_RETURN_TO_MENU=${BOOTSTRAP_RETURN_TO_MENU:-0}"
     "TERM=${TERM:-xterm-256color}"
   )
@@ -301,6 +302,207 @@ exec_installer() {
   local rc=0
   env "${env_vars[@]}" bash "$installer_path" "$@" || rc=$?
   return "$rc"
+}
+
+# ── Bootstrap standalone i18n (pt-BR / en-US) ──────────────────────────────
+DISCOVERY_INSTALLER_LANG="${DISCOVERY_INSTALLER_LANG:-}"
+
+_bootstrap_normalize_lang() {
+  local raw="${1:-}"
+  raw="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  case "$raw" in
+    1|en|en-us|en_us|english|ingles) printf 'en-US' ;;
+    2|pt|pt-br|pt_br|portugues|portuguese) printf 'pt-BR' ;;
+    *) return 1 ;;
+  esac
+}
+
+_bootstrap_lang_pref_file() {
+  printf '%s/discovery-installer/lang' "${XDG_CONFIG_HOME:-${HOME:-/tmp}/.config}"
+}
+
+_bootstrap_save_lang_pref() {
+  local lang="$1"
+  local pref_file dir_path
+  pref_file="$(_bootstrap_lang_pref_file)"
+  dir_path="$(dirname "$pref_file")"
+  mkdir -p "$dir_path" 2>/dev/null || return 0
+  chmod 700 "$dir_path" 2>/dev/null || true
+  printf '%s\n' "$lang" > "$pref_file" 2>/dev/null || true
+  chmod 600 "$pref_file" 2>/dev/null || true
+}
+
+_bootstrap_detect_saved_lang() {
+  local found="" env_file="/etc/discovery-api/discovery.env"
+  if [[ "$EUID" -eq 0 && -f "$env_file" ]]; then
+    found="$(awk -F= '/^DISCOVERY_INSTALLER_LANG=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+  elif sudo -n test -f "$env_file" 2>/dev/null; then
+    found="$(sudo -n awk -F= '/^DISCOVERY_INSTALLER_LANG=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+  fi
+  found="$(printf '%s' "$found" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  if [[ -n "$found" ]] && found="$(_bootstrap_normalize_lang "$found")"; then
+    printf '%s' "$found"
+    return 0
+  fi
+  local pref_file
+  pref_file="$(_bootstrap_lang_pref_file)"
+  if [[ -f "$pref_file" ]]; then
+    found="$(head -n 1 "$pref_file" 2>/dev/null | tr -d '\r' || true)"
+    if [[ -n "$found" ]] && found="$(_bootstrap_normalize_lang "$found")"; then
+      printf '%s' "$found"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+_bootstrap_render_ascii_banner() {
+  printf '%s%s' "$BS_BOLD" "$BS_CYAN" >&2
+  cat >&2 <<'BANNER_EOF'
+  _____  _                                     _____  __  __ __  __
+ |  __ \(_)                                   |  __ \|  \/  |  \/  |
+ | |  | |_ ___  ___ _____   _____ _ __ _   _  | |__) | \  / | \  / |
+ | |  | | / __|/ __/ _ \ \ / / _ \ '__| | | | |  _  /| |\/| | |\/| |
+ | |__| | \__ \ (_| (_) \ V /  __/ |  | |_| | | | \ \| |  | | |  | |
+ |_____/|_|___/\___\___/ \_/ \___|_|   \__, | |_|  \_\_|  |_|_|  |_|
+                                        __/ |
+                                       |___/
+BANNER_EOF
+  printf '%s\n' "$BS_RESET" >&2
+}
+
+bootstrap_init_language() {
+  local resolved=""
+  if [[ -n "${DISCOVERY_INSTALLER_LANG:-}" ]]; then
+    if resolved="$(_bootstrap_normalize_lang "$DISCOVERY_INSTALLER_LANG")"; then
+      DISCOVERY_INSTALLER_LANG="$resolved"
+      return 0
+    fi
+  fi
+  if resolved="$(_bootstrap_detect_saved_lang)"; then
+    DISCOVERY_INSTALLER_LANG="$resolved"
+    return 0
+  fi
+  if [[ "${non_interactive:-0}" -eq 1 || ! -t 0 || ! -t 2 ]]; then
+    DISCOVERY_INSTALLER_LANG="pt-BR"
+    return 0
+  fi
+
+  local notice="" choice=""
+  while true; do
+    bootstrap_clear_screen
+    _bootstrap_render_ascii_banner
+    bootstrap_divider
+    printf ' %sSelect installer language / Selecione o idioma do assistente%s\n' "$BS_BOLD" "$BS_RESET" >&2
+    bootstrap_divider
+    printf '  %s1)%s English (en-US)\n' "$BS_BOLD" "$BS_RESET" >&2
+    printf '  %s2)%s Portugues (pt-BR)\n' "$BS_BOLD" "$BS_RESET" >&2
+    bootstrap_divider
+    if [[ -n "$notice" ]]; then
+      printf '%s%s%s\n' "$BS_YELLOW" "$notice" "$BS_RESET" >&2
+      notice=""
+    fi
+    read -r -p "Option / Opcao [1]: " choice || { DISCOVERY_INSTALLER_LANG="pt-BR"; return 0; }
+    choice="${choice:-1}"
+    if resolved="$(_bootstrap_normalize_lang "$choice")"; then
+      DISCOVERY_INSTALLER_LANG="$resolved"
+      _bootstrap_save_lang_pref "$resolved"
+      return 0
+    fi
+    notice="Invalid option / Opcao invalida: '$choice' (1 = English, 2 = Portugues)."
+  done
+}
+
+# Compact bilingual helper for standalone bootstrap screens (pt-BR / en-US).
+_bs_t() {
+  local key="$1"
+  if [[ "${DISCOVERY_INSTALLER_LANG:-pt-BR}" == "en-US" ]]; then
+    case "$key" in
+      server) printf 'Server' ;;
+      disk) printf 'Disk' ;;
+      versions) printf 'Versions' ;;
+      services) printf 'Services' ;;
+      tip) printf 'Tip' ;;
+      locked) printf '[locked]' ;;
+      not_installed) printf 'not installed' ;;
+      install_hint) printf 'Run option 1 to install the full stack' ;;
+      menu_intro) printf 'Choose what you want to run right now:' ;;
+      opt1) printf 'Full installation (API + web portal + Postgres + NATS + services)' ;;
+      opt1_tag) printf '[installed]' ;;
+      opt2) printf 'Update NATS configuration only (includes issuer/auth_callout)' ;;
+      opt3_plain) printf 'Update existing installation (repos + rebuild API/portal + restart services)' ;;
+      opt3_locked) printf 'Update existing installation (locked branch:' ;;
+      opt4) printf 'View server details (current install, user, keys and certificates)' ;;
+      opt5) printf 'Advanced maintenance (admin, MFA, TLS, cleanup, storage, Turnstile)' ;;
+      opt0) printf 'Exit' ;;
+      updated) printf 'Updated' ;;
+      refresh_now) printf '[r] refresh now' ;;
+      option_prompt) printf 'Option' ;;
+      reinstall_warn) printf 'System is already installed.' ;;
+      reinstall_hint) printf 'Use option 3 to update or option 1 only to reinstall from scratch.' ;;
+      reinstall_confirm) printf "Type 'full' to confirm full reinstallation (Enter cancels): " ;;
+      reinstall_cancel) printf 'Reinstallation cancelled.' ;;
+      invalid_opt) printf 'Invalid option:' ;;
+      use_1_5) printf 'Use 1-5 or 0 to exit.' ;;
+      info_hdr) printf 'Server details' ;;
+      tab1) printf 'General & Ops' ;;
+      tab2) printf 'NATS & Realtime' ;;
+      tab3) printf 'Security, TLS & Auth' ;;
+      tab4) printf 'Remote Access & Debug' ;;
+      tab5) printf 'Storage & Web Push' ;;
+      empty_sec) printf '(no keys in this section)' ;;
+      nav_next) printf 'Next' ;;
+      nav_prev) printf 'Previous' ;;
+      nav_sec) printf 'Section' ;;
+      nav_back) printf 'Back to menu' ;;
+      nav_prompt) printf 'Navigation [n]: ' ;;
+      missing) printf 'missing' ;;
+      *) printf '%s' "$key" ;;
+    esac
+  else
+    case "$key" in
+      server) printf 'Servidor' ;;
+      disk) printf 'Disco' ;;
+      versions) printf 'Versoes' ;;
+      services) printf 'Servicos' ;;
+      tip) printf 'Dica' ;;
+      locked) printf '[travada]' ;;
+      not_installed) printf 'nao instalado' ;;
+      install_hint) printf 'Execute a opcao 1 para instalar a stack completa' ;;
+      menu_intro) printf 'Escolha o que sera executado neste momento:' ;;
+      opt1) printf 'Instalacao completa (API + portal web + Postgres + NATS + servicos)' ;;
+      opt1_tag) printf '[ja instalado]' ;;
+      opt2) printf 'Atualizar somente configuracao do NATS (inclui issuer/auth_callout)' ;;
+      opt3_plain) printf 'Atualizar instalacao existente (repositorios + rebuild API/portal + restart servicos)' ;;
+      opt3_locked) printf 'Atualizar instalacao existente (branch gravada:' ;;
+      opt4) printf 'Ver dados do servidor (instalacao atual, usuario, chaves e certificados)' ;;
+      opt5) printf 'Manutencao avancada (admin, MFA, TLS, limpeza, storage, Turnstile)' ;;
+      opt0) printf 'Sair' ;;
+      updated) printf 'Atualizado' ;;
+      refresh_now) printf '[r] atualizar agora' ;;
+      option_prompt) printf 'Opcao' ;;
+      reinstall_warn) printf 'Sistema ja instalado.' ;;
+      reinstall_hint) printf 'Use a opcao 3 para atualizar ou a opcao 1 apenas se quiser reinstalar do zero.' ;;
+      reinstall_confirm) printf "Digite 'full' para confirmar a reinstalacao completa (Enter cancela): " ;;
+      reinstall_cancel) printf 'Reinstalacao cancelada.' ;;
+      invalid_opt) printf 'Opcao invalida:' ;;
+      use_1_5) printf 'Use 1-5 ou 0 para sair.' ;;
+      info_hdr) printf 'Dados do servidor' ;;
+      tab1) printf 'Geral & Operacao' ;;
+      tab2) printf 'NATS & Realtime' ;;
+      tab3) printf 'Seguranca, TLS & Auth' ;;
+      tab4) printf 'Acesso Remoto & Debug' ;;
+      tab5) printf 'Storage & Web Push' ;;
+      empty_sec) printf '(nenhuma chave nesta secao)' ;;
+      nav_next) printf 'Proxima' ;;
+      nav_prev) printf 'Anterior' ;;
+      nav_sec) printf 'Secao' ;;
+      nav_back) printf 'Voltar ao menu' ;;
+      nav_prompt) printf 'Navegacao [n]: ' ;;
+      missing) printf 'ausente' ;;
+      *) printf '%s' "$key" ;;
+    esac
+  fi
 }
 
 bootstrap_header() {
@@ -567,7 +769,7 @@ bootstrap_render_status_panel() {
   (( ${#host_right} > 46 )) && host_right="${host_right:0:45}~"
 
   local -a info_lines=(
-    "${BS_BOLD}Discovery RMM${BS_RESET} ${BS_DIM}· Servidor${BS_RESET}"
+    "${BS_BOLD}Discovery RMM${BS_RESET} ${BS_DIM}· $(_bs_t server)${BS_RESET}"
     "${BS_DIM}${thin}${BS_RESET}"
     "$(printf '%s%-9s%s %s' "$BS_CYAN" "Host" "$BS_RESET" "$host_right")"
     "$(_bs_justified_row "Kernel" "$k_short" "${BS_CYAN}Uptime${BS_RESET}  ${uptime_str}" "${#uptime_right}")"
@@ -576,11 +778,13 @@ bootstrap_render_status_panel() {
   if [[ "$installed" -eq 1 ]]; then
     local branch api_commit="n/d" site_commit="n/d" svc_line="" cert_info="n/d"
     branch="$(_bootstrap_read_installed_branch)"
-    local br_plain="Branch  ${branch:-n/d} [travada]"
-    info_lines+=("$(_bs_justified_row "IP" "${ip_addr:-n/d}" "${BS_CYAN}Branch${BS_RESET}  ${branch:-n/d} ${BS_DIM}[travada]${BS_RESET}" "${#br_plain}")")
+    local br_lock_lbl
+    br_lock_lbl="$(_bs_t locked)"
+    local br_plain="Branch  ${branch:-n/d} ${br_lock_lbl}"
+    info_lines+=("$(_bs_justified_row "IP" "${ip_addr:-n/d}" "${BS_CYAN}Branch${BS_RESET}  ${branch:-n/d} ${BS_DIM}${br_lock_lbl}${BS_RESET}" "${#br_plain}")")
     info_lines+=("$(_bs_justified_row "CPU" "$cpu_text" "$cpu_bar" "$cpu_bar_w")")
     info_lines+=("$(_bs_justified_row "RAM" "$ram_text" "$ram_bar" "$ram_bar_w")")
-    info_lines+=("$(_bs_justified_row "Disco" "$disk_text" "$disk_bar" "$disk_bar_w")")
+    info_lines+=("$(_bs_justified_row "$(_bs_t disk)" "$disk_text" "$disk_bar" "$disk_bar_w")")
     if [[ "$EUID" -eq 0 && -d /opt/discovery-api/source/.git ]]; then
       api_commit="$(git -c safe.directory='*' -C /opt/discovery-api/source rev-parse --short HEAD 2>/dev/null || echo n/d)"
     elif sudo -n -u discovery-api test -d /opt/discovery-api/source/.git 2>/dev/null; then
@@ -622,15 +826,17 @@ bootstrap_render_status_panel() {
         fi
       fi
     fi
-    info_lines+=("$(printf '%s%-9s%s API %s | Site %s | TLS %s' "$BS_CYAN" "Versoes" "$BS_RESET" "$api_commit" "$site_commit" "$cert_info")")
-    info_lines+=("$(printf '%s%-9s%s %s' "$BS_CYAN" "Servicos" "$BS_RESET" "$svc_line")")
+    info_lines+=("$(printf '%s%-9s%s API %s | Site %s | TLS %s' "$BS_CYAN" "$(_bs_t versions)" "$BS_RESET" "$api_commit" "$site_commit" "$cert_info")")
+    info_lines+=("$(printf '%s%-9s%s %s' "$BS_CYAN" "$(_bs_t services)" "$BS_RESET" "$svc_line")")
   else
-    local st_plain="Status  nao instalado"
-    info_lines+=("$(_bs_justified_row "IP" "${ip_addr:-n/d}" "${BS_CYAN}Status${BS_RESET}  ${BS_YELLOW}nao instalado${BS_RESET}" "${#st_plain}")")
+    local st_val
+    st_val="$(_bs_t not_installed)"
+    local st_plain="Status  ${st_val}"
+    info_lines+=("$(_bs_justified_row "IP" "${ip_addr:-n/d}" "${BS_CYAN}Status${BS_RESET}  ${BS_YELLOW}${st_val}${BS_RESET}" "${#st_plain}")")
     info_lines+=("$(_bs_justified_row "CPU" "$cpu_text" "$cpu_bar" "$cpu_bar_w")")
     info_lines+=("$(_bs_justified_row "RAM" "$ram_text" "$ram_bar" "$ram_bar_w")")
-    info_lines+=("$(_bs_justified_row "Disco" "$disk_text" "$disk_bar" "$disk_bar_w")")
-    info_lines+=("$(printf '%s%-9s%s %sExecute a opcao 1 para instalar a stack completa%s' "$BS_CYAN" "Dica" "$BS_RESET" "$BS_DIM" "$BS_RESET")")
+    info_lines+=("$(_bs_justified_row "$(_bs_t disk)" "$disk_text" "$disk_bar" "$disk_bar_w")")
+    info_lines+=("$(printf '%s%-9s%s %s%s%s' "$BS_CYAN" "$(_bs_t tip)" "$BS_RESET" "$BS_DIM" "$(_bs_t install_hint)" "$BS_RESET")")
   fi
 
   local cols
@@ -786,11 +992,11 @@ bootstrap_show_server_info_paginated() {
   fi
 
   local -a page_titles=(
-    "Geral & Operacao"
-    "NATS & Realtime"
-    "Seguranca, TLS & Auth"
-    "Acesso Remoto & Debug"
-    "Storage & Web Push"
+    "$(_bs_t tab1)"
+    "$(_bs_t tab2)"
+    "$(_bs_t tab3)"
+    "$(_bs_t tab4)"
+    "$(_bs_t tab5)"
   )
   local -a p1=() p2=() p3=() p4=() p5=()
 
@@ -854,7 +1060,7 @@ bootstrap_show_server_info_paginated() {
   local total_pages="${#page_titles[@]}"
   local page_idx=1
   while true; do
-    bootstrap_header "Dados do servidor (${page_idx}/${total_pages}) — ${page_titles[$((page_idx - 1))]}" "Info ${page_idx}/${total_pages}"
+    bootstrap_header "$(_bs_t info_hdr) (${page_idx}/${total_pages}) — ${page_titles[$((page_idx - 1))]}" "Info ${page_idx}/${total_pages}"
 
     # Barra compacta de abas
     local tabs=" " t
@@ -878,7 +1084,7 @@ bootstrap_show_server_info_paginated() {
     esac
 
     if (( ${#current_lines[@]} == 0 )); then
-      printf '  %s(nenhuma chave nesta secao)%s\n' "$BS_DIM" "$BS_RESET" >&2
+      printf '  %s%s%s\n' "$BS_DIM" "$(_bs_t empty_sec)" "$BS_RESET" >&2
     else
       local entry
       for entry in "${current_lines[@]}"; do
@@ -887,10 +1093,10 @@ bootstrap_show_server_info_paginated() {
     fi
 
     bootstrap_divider
-    printf '  %s[n/Enter]%s Proxima  %s[a]%s Anterior  %s[1-%d]%s Secao  %s[0/v]%s Voltar ao menu\n' \
-      "$BS_BOLD" "$BS_RESET" "$BS_BOLD" "$BS_RESET" "$BS_BOLD" "$total_pages" "$BS_RESET" "$BS_BOLD" "$BS_RESET" >&2
+    printf '  %s[n/Enter]%s %s  %s[a]%s %s  %s[1-%d]%s %s  %s[0/v]%s %s\n' \
+      "$BS_BOLD" "$BS_RESET" "$(_bs_t nav_next)" "$BS_BOLD" "$BS_RESET" "$(_bs_t nav_prev)" "$BS_BOLD" "$total_pages" "$BS_RESET" "$(_bs_t nav_sec)" "$BS_BOLD" "$BS_RESET" "$(_bs_t nav_back)" >&2
     local nav=""
-    read -r -p "Navegacao [n]: " nav || return 0
+    read -r -p "$(_bs_t nav_prompt)" nav || return 0
     nav="$(printf '%s' "${nav:-n}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     case "$nav" in
       0|v|voltar|back|q|sair) return 0 ;;
@@ -933,24 +1139,24 @@ choose_operation_mode_interactive() {
     fi
     printf '%s%s%s\n' "$BS_CYAN" "$heavy_line" "$BS_RESET" >&2
     bootstrap_render_status_panel "$installed"
-    echo "Escolha o que sera executado neste momento:" >&2
+    echo "$(_bs_t menu_intro)" >&2
     if [[ "$installed" -eq 1 ]]; then
-      printf '  %s1)%s Instalacao completa (API + portal web + Postgres + NATS + servicos) %s[ja instalado]%s\n' "$BS_BOLD" "$BS_RESET" "$BS_YELLOW" "$BS_RESET" >&2
+      printf '  %s1)%s %s %s%s%s\033[K\n' "$BS_BOLD" "$BS_RESET" "$(_bs_t opt1)" "$BS_YELLOW" "$(_bs_t opt1_tag)" "$BS_RESET" >&2
     else
-      printf '  %s1)%s Instalacao completa (API + portal web + Postgres + NATS + servicos)\n' "$BS_BOLD" "$BS_RESET" >&2
+      printf '  %s1)%s %s\033[K\n' "$BS_BOLD" "$BS_RESET" "$(_bs_t opt1)" >&2
     fi
-    printf '  %s2)%s Atualizar somente configuracao do NATS (inclui issuer/auth_callout)\n' "$BS_BOLD" "$BS_RESET" >&2
+    printf '  %s2)%s %s\033[K\n' "$BS_BOLD" "$BS_RESET" "$(_bs_t opt2)" >&2
     if [[ -n "$locked_branch" ]]; then
-      printf '  %s3)%s Atualizar instalacao existente (branch gravada: %s%s%s)\n' "$BS_BOLD" "$BS_RESET" "$BS_CYAN" "$locked_branch" "$BS_RESET" >&2
+      printf '  %s3)%s %s %s%s%s)\033[K\n' "$BS_BOLD" "$BS_RESET" "$(_bs_t opt3_locked)" "$BS_CYAN" "$locked_branch" "$BS_RESET" >&2
     else
-      printf '  %s3)%s Atualizar instalacao existente (repositorios + rebuild API/portal + restart servicos)\n' "$BS_BOLD" "$BS_RESET" >&2
+      printf '  %s3)%s %s\033[K\n' "$BS_BOLD" "$BS_RESET" "$(_bs_t opt3_plain)" >&2
     fi
-    printf '  %s4)%s Ver dados do servidor (instalacao atual, usuario, chaves e certificados)\n' "$BS_BOLD" "$BS_RESET" >&2
-    printf '  %s5)%s Manutencao avancada (admin, MFA, TLS, limpeza, storage, Turnstile)\n' "$BS_BOLD" "$BS_RESET" >&2
-    printf '  %s0)%s Sair\n' "$BS_DIM" "$BS_RESET" >&2
+    printf '  %s4)%s %s\033[K\n' "$BS_BOLD" "$BS_RESET" "$(_bs_t opt4)" >&2
+    printf '  %s5)%s %s\033[K\n' "$BS_BOLD" "$BS_RESET" "$(_bs_t opt5)" >&2
+    printf '  %s0)%s %s\033[K\n' "$BS_DIM" "$BS_RESET" "$(_bs_t opt0)" >&2
     bootstrap_divider
     if (( refresh_secs > 0 )) && [[ -t 0 && -t 2 ]]; then
-      printf ' %sAtualizado %s  |  auto-refresh %ss  |  [r] atualizar agora%s\033[K\n' "$BS_DIM" "$(date +%H:%M:%S)" "$refresh_secs" "$BS_RESET" >&2
+      printf ' %s%s %s  |  auto-refresh %ss  |  %s%s\033[K\n' "$BS_DIM" "$(_bs_t updated)" "$(date +%H:%M:%S)" "$refresh_secs" "$(_bs_t refresh_now)" "$BS_RESET" >&2
     fi
     if [[ -n "$menu_notice" ]]; then
       printf '%s%s%s\033[K\n' "$BS_YELLOW" "$menu_notice" "$BS_RESET" >&2
@@ -959,7 +1165,7 @@ choose_operation_mode_interactive() {
     local selected_option=""
     if (( refresh_secs > 0 )) && [[ -t 0 && -t 2 ]]; then
       local read_rc=0
-      printf 'Opcao [%s]: ' "$default_option" >&2
+      printf '%s [%s]: ' "$(_bs_t option_prompt)" "$default_option" >&2
       [[ "${TERM:-dumb}" != "dumb" && -z "${DISCOVERY_NO_CLEAR:-}" ]] && printf '\033[J' >&2
       IFS= read -r -t "$refresh_secs" selected_option || read_rc=$?
       if (( read_rc > 128 )); then
@@ -973,7 +1179,7 @@ choose_operation_mode_interactive() {
       menu_notice=""
     else
       menu_notice=""
-      read -r -p "Opcao [${default_option}]: " selected_option || { echo >&2; printf 'exit'; return 0; }
+      read -r -p "$(_bs_t option_prompt) [${default_option}]: " selected_option || { echo >&2; printf 'exit'; return 0; }
     fi
     selected_option="${selected_option:-$default_option}"
     selected_option="$(printf '%s' "$selected_option" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -1055,6 +1261,11 @@ while [[ $# -gt 0 ]]; do
       [[ -n "$BOOTSTRAP_REPO_URL" ]] || fail "Parametro --repo-url exige valor"
       shift 2
       ;;
+    --lang|-l)
+      DISCOVERY_INSTALLER_LANG="${2:-}"
+      [[ -n "$DISCOVERY_INSTALLER_LANG" ]] || fail "Parametro --lang exige valor (en|pt|en-US|pt-BR)"
+      shift 2
+      ;;
     --workdir)
       BOOTSTRAP_WORKDIR="${2:-}"
       [[ -n "$BOOTSTRAP_WORKDIR" ]] || fail "Parametro --workdir exige valor"
@@ -1083,6 +1294,8 @@ for arg in "${INSTALLER_ARGS[@]}"; do
     break
   fi
 done
+
+bootstrap_init_language
 
 BASE_INSTALLER_ARGS=("${INSTALLER_ARGS[@]}")
 INITIAL_MODE_EXPLICIT=0
