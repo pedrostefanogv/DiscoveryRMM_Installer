@@ -371,7 +371,12 @@ bootstrap_root_execution() {
     DISCOVERY_INSTALL_USER="$DISCOVERY_INSTALL_USER"
     DISCOVERY_INSTALL_USER_PASSWORD_AUTO="${DISCOVERY_INSTALL_USER_PASSWORD_AUTO:-0}"
     DISCOVERY_BOOTSTRAP_ENV_FILE="$env_export_file"
+    TERM="${TERM:-xterm-256color}"
   )
+  [[ -n "${COLORTERM:-}" ]] && child_cmd+=(COLORTERM="${COLORTERM}")
+  [[ -n "${DISCOVERY_COLOR_MODE:-}" ]] && child_cmd+=(DISCOVERY_COLOR_MODE="${DISCOVERY_COLOR_MODE}")
+  [[ -n "${LANG:-}" ]] && child_cmd+=(LANG="${LANG}")
+  [[ -n "${LC_ALL:-}" ]] && child_cmd+=(LC_ALL="${LC_ALL}")
   if [[ -n "$askpass_file" ]]; then
     child_cmd+=(SUDO_ASKPASS="$askpass_file")
   fi

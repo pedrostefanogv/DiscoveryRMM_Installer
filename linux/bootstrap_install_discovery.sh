@@ -103,8 +103,14 @@ bootstrap_clear_screen() {
 
 bootstrap_divider() {
   local thin_line="----------------------------------------"
-  if [[ -t 2 && "${LC_ALL:-${LANG:-}}" =~ [Uu][Tt][Ff]-?8 ]]; then
-    thin_line="────────────────────────────────────────────────────────────"
+  if [[ -t 2 ]] && _bootstrap_is_utf8; then
+    local cols
+    cols="$(_bootstrap_term_cols)"
+    if (( cols >= 76 )); then
+      thin_line="────────────────────────────────────────────────────────────────────────────"
+    else
+      thin_line="────────────────────────────────────────────────────────────"
+    fi
   fi
   printf '%s%s%s\n' "$BS_DIM" "$thin_line" "$BS_RESET" >&2
 }
@@ -278,7 +284,12 @@ exec_installer() {
     "DISCOVERY_DOTNET_RUNTIME=${DISCOVERY_DOTNET_RUNTIME:-}"
     "DISCOVERY_INSTALLER_REF=$INSTALLER_REF"
     "DISCOVERY_RETURN_TO_MENU=${BOOTSTRAP_RETURN_TO_MENU:-0}"
+    "TERM=${TERM:-xterm-256color}"
   )
+  [[ -n "${COLORTERM:-}" ]] && env_vars+=("COLORTERM=${COLORTERM}")
+  [[ -n "${DISCOVERY_COLOR_MODE:-}" ]] && env_vars+=("DISCOVERY_COLOR_MODE=${DISCOVERY_COLOR_MODE}")
+  [[ -n "${LANG:-}" ]] && env_vars+=("LANG=${LANG}")
+  [[ -n "${LC_ALL:-}" ]] && env_vars+=("LC_ALL=${LC_ALL}")
   # Passa DISCOVERY_GIT_BRANCH/DISCOVERY_RELEASE_CHANNEL apenas quando explicitos
   # (--branch/env) ou no modo full (apos escolha interativa), para nao
   # sobrescrever silenciosamente a branch gravada em discovery.env no update.
