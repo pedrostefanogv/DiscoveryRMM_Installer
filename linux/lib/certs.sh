@@ -91,8 +91,9 @@ setup_self_signed_proxy_certificate() {
   local cert_path="/etc/discovery-api/certs/api-internal.crt"
   local key_path="/etc/discovery-api/certs/api-internal.key"
 
-  # Verifica se o certificado ja existe e e valido (nao expirado) e cobre os SANs atuais
-  if sudo test -f "$cert_path" && sudo test -f "$key_path"; then
+  # Verifica se o certificado ja existe e e valido (nao expirado) e cobre os SANs atuais.
+  # Quando DISCOVERY_FORCE_SELF_SIGNED_CERT=1 (ex.: troca de ACME -> self-signed), regenera.
+  if [[ "${DISCOVERY_FORCE_SELF_SIGNED_CERT:-0}" != "1" ]] && sudo test -f "$cert_path" && sudo test -f "$key_path"; then
     local cert_ok=1
     sudo openssl x509 -in "$cert_path" -noout -checkend 2592000 >/dev/null 2>&1 || cert_ok=0
     # O comentario original prometia validar os SANs: verifica os hosts

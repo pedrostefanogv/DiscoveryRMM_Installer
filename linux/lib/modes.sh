@@ -855,6 +855,9 @@ prompt_maintenance_login() {
   fi
   input="${input#"${input%%[![:space:]]*}"}"
   input="${input%"${input##*[![:space:]]}"}"
+  case "$(trim_lower "$input")" in
+    0|v|sair|exit|q|quit) return "${WIZARD_BACK_RC:-10}" ;;
+  esac
   if [[ -z "$input" ]]; then input="$default_login"; fi
   printf '%s' "$input"
 }
@@ -905,7 +908,7 @@ run_recover_admin_maintenance() {
       sudo rm -f "$pw_file" 2>/dev/null || rm -f "$pw_file" 2>/dev/null || true
     fi
   }
-  trap cleanup_recover_pw RETURN
+  trap cleanup_recover_pw RETURN INT TERM
 
   local output rc=0
   output="$(sudo -u discovery-api env \
@@ -943,6 +946,8 @@ run_recover_admin_maintenance() {
       fi
     ' 2>&1)" || rc=$?
 
+  cleanup_recover_pw
+  trap - RETURN INT TERM
   if (( rc != 0 )); then
     warn "recover-admin falhou com codigo ${rc}:"
     printf '%s\n' "$output" >&2
@@ -957,17 +962,22 @@ run_reset_mfa_only() {
   local api_env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
   local api_current="${DISCOVERY_API_CURRENT:-/opt/discovery-api/current}"
 
-  [[ -n "$target_login" ]] || fail "Login alvo nao informado para reset MFA."
+  if [[ -z "$target_login" ]]; then
+    warn "Login alvo nao informado para reset MFA."
+    return 1
+  fi
   if ! sudo -u discovery-api test -x "$api_current/Discovery.Api"; then
-    fail "Binario da API nao encontrado em $api_current/Discovery.Api"
+    warn "Binario da API nao encontrado em $api_current/Discovery.Api"
+    return 1
   fi
   if ! sudo -u discovery-api test -r "$api_env_file"; then
-    fail "Arquivo de ambiente da API nao encontrado ou sem leitura para discovery-api: $api_env_file"
+    warn "Arquivo de ambiente da API nao encontrado ou sem leitura para discovery-api: $api_env_file"
+    return 1
   fi
 
-  local confirm
-  read -r -p "Confirmar reset SOMENTE do MFA de '$target_login'? A senha NAO sera alterada. (S/n): " confirm
-  confirm="$(printf '%s' "${confirm:-s}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  local confirm=""
+  safe_read "Confirmar reset SOMENTE do MFA de '$target_login'? A senha NAO sera alterada. (S/n): " confirm || { echo "Reset de MFA cancelado."; return 0; }
+  confirm="$(trim_lower "${confirm:-s}")"
   case "$confirm" in
     s|sim|y|yes|1) ;;
     *) echo "Reset de MFA cancelado."; return 0 ;;
@@ -984,7 +994,8 @@ run_reset_mfa_only() {
       set -euo pipefail
       while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%$'"'"'\r'"'"'}"
-        case "$line" in ""|\#*) continue ;; esac
+        [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+        [[ "$line" == *=* ]] || continue
         export "$line"
       done < "$DISCOVERY_API_MAINTENANCE_ENV_FILE"
       cd "$DISCOVERY_API_MAINTENANCE_CURRENT"
@@ -1015,10 +1026,12 @@ print_recover_admin_help() {
   local api_current="${DISCOVERY_API_CURRENT:-/opt/discovery-api/current}"
 
   if ! sudo -u discovery-api test -x "$api_current/Discovery.Api"; then
-    fail "Binario da API nao encontrado em $api_current/Discovery.Api"
+    warn "Binario da API nao encontrado em $api_current/Discovery.Api"
+    return 1
   fi
   if ! sudo -u discovery-api test -r "$api_env_file"; then
-    fail "Arquivo de ambiente da API nao encontrado ou sem leitura para discovery-api: $api_env_file"
+    warn "Arquivo de ambiente da API nao encontrado ou sem leitura para discovery-api: $api_env_file"
+    return 1
   fi
 
   sudo -u discovery-api env \
@@ -1028,7 +1041,8 @@ print_recover_admin_help() {
       set -euo pipefail
       while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%$'"'"'\r'"'"'}"
-        case "$line" in ""|\#*) continue ;; esac
+        [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+        [[ "$line" == *=* ]] || continue
         export "$line"
       done < "$DISCOVERY_API_MAINTENANCE_ENV_FILE"
       cd "$DISCOVERY_API_MAINTENANCE_CURRENT"
@@ -1039,7 +1053,7 @@ print_recover_admin_help() {
 pause_maintenance_menu() {
   echo
   echo "Pressione Enter para voltar ao menu de manutencao..."
-  read -r _
+  read -r _ || true
 }
 
 apply_maintenance_mode() {
@@ -1134,7 +1148,7 @@ apply_maintenance_mode() {
             menu_notice="Acao cancelada." ;;
         esac ;;
       5)
-        print_recover_admin_help
+        print_recover_admin_help || true
         pause_maintenance_menu ;;
       6)
         switch_tls_provider || true
@@ -1175,9 +1189,9 @@ force_refresh_object_storage() {
   echo "- bloco de variaveis em $env_file"
   echo "- configuracao no banco (--force; o segredo do env substitui o gravado)"
   echo "- bucket no RustFS local (quando o modo persistido for rustfs)"
-  local confirm
-  read -r -p "Confirmar regravacao forcada? (s/N): " confirm
-  confirm="$(printf '%s' "${confirm:-n}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  local confirm=""
+  safe_read "Confirmar regravacao forcada? (s/N): " confirm || { log "Regravacao do object storage cancelada."; return 0; }
+  confirm="$(trim_lower "${confirm:-n}")"
   case "$confirm" in
     s|sim|y|yes|1) ;;
     *) log "Regravacao do object storage cancelada."; return ;;
@@ -1213,9 +1227,9 @@ force_refresh_object_storage() {
   if [[ "$before_hash" != "$after_hash" ]]; then
     echo
     warn "As variaveis do object storage mudaram em $env_file; a API precisa reiniciar para aplicar."
-    local restart
-    read -r -p "Reiniciar discovery-api agora? (s/N): " restart
-    restart="$(printf '%s' "${restart:-n}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    local restart=""
+    safe_read "Reiniciar discovery-api agora? (s/N): " restart || restart="n"
+    restart="$(trim_lower "${restart:-n}")"
     case "$restart" in
       s|sim|y|yes|1)
         sudo systemctl restart discovery-api && log "discovery-api reiniciada." || warn "Falha ao reiniciar discovery-api." ;;
@@ -1234,10 +1248,14 @@ force_refresh_object_storage() {
 # e ajusta os timers de renovacao.
 switch_tls_provider() {
   local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
-  sudo test -f "$env_file" || fail "Arquivo de ambiente da API nao encontrado: $env_file"
+  if ! sudo test -f "$env_file"; then
+    warn "Arquivo de ambiente da API nao encontrado: $env_file"
+    return 1
+  fi
 
-  # Carrega defaults existentes para preservar credenciais.
+  # Carrega defaults existentes de TLS e hosts (necessarios para SANs self-signed).
   load_existing_tls_defaults
+  load_env_keys_if_unset "$env_file" ACCESS_MODE INTERNAL_API_HOST EXTERNAL_API_HOST DISCOVERY_FIDO2_SERVER_DOMAIN
 
   local current_provider="${TLS_CERT_PROVIDER:-self-signed}"
   local new_provider=""
@@ -1324,7 +1342,11 @@ switch_tls_provider() {
 
   # Emite o novo certificado (le os valores recem-persistidos do discovery.env).
   log "Trocando provedor TLS para $TLS_CERT_PROVIDER"
-  if ! setup_proxy_certificate; then
+  local force_self_signed=0
+  if [[ "$TLS_CERT_PROVIDER" == "self-signed" && "$current_provider" != "self-signed" ]]; then
+    force_self_signed=1
+  fi
+  if ! DISCOVERY_FORCE_SELF_SIGNED_CERT="$force_self_signed" setup_proxy_certificate; then
     warn "Falha ao emitir certificado $TLS_CERT_PROVIDER; revertendo TLS_CERT_PROVIDER para $current_provider em $env_file."
     TLS_CERT_PROVIDER="$current_provider"
     upsert_env_keys "$env_file" "TLS_CERT_PROVIDER=${current_provider}" || true
@@ -1332,8 +1354,17 @@ switch_tls_provider() {
   fi
 
   # Ajusta os timers de renovacao (desativa o antigo, ativa o novo).
-  setup_zerossl_renewal_timer
-  setup_letsencrypt_renewal_timer
+  setup_zerossl_renewal_timer || warn "Falha ao ajustar timer ZeroSSL (nao-bloqueante)."
+  setup_letsencrypt_renewal_timer || warn "Falha ao ajustar timer Let's Encrypt (nao-bloqueante)."
+
+  # Ao trocar para self-signed, os templates ACME nao rodam --reloadcmd: recarregamos nginx.
+  if [[ "$TLS_CERT_PROVIDER" == "self-signed" ]] && sudo systemctl list-unit-files --no-legend nginx.service 2>/dev/null | grep -q .; then
+    if sudo nginx -t >/dev/null 2>&1; then
+      sudo systemctl reload nginx || sudo systemctl restart nginx || warn "Falha ao recarregar nginx."
+    else
+      warn "Configuracao do nginx invalida; reload pulado (verifique: sudo nginx -t)."
+    fi
+  fi
 
   ui_ok "Provedor TLS alterado para $TLS_CERT_PROVIDER com sucesso."
 }
@@ -1406,7 +1437,7 @@ data_cleanup_menu() {
 }
 
 cleanup_agent_builds() {
-  local builds_dir="${DISCOVERY_API_SHARED:-/opt/discovery-api/shared}/agent-update-builds"
+  local builds_dir="${DISCOVERY_API_SHARED:-${DISCOVERY_API_BASE:-/opt/discovery-api}/shared}/agent-update-builds"
   if ! sudo test -d "$builds_dir"; then
     echo "[cleanup] diretorio nao existe: $builds_dir"
     return
@@ -1414,10 +1445,10 @@ cleanup_agent_builds() {
   local before after
   before="$(sudo du -sh "$builds_dir" 2>/dev/null | cut -f1 || echo "?")"
   echo "[cleanup] builds antigos — antes: $before"
-  # Remove TODOS os builds EXCETO a versao ativa (a mais recente).
+  # Remove TODOS os diretorios de versao EXCETO a versao ativa (a mais recente).
   local active_version=""
   if sudo test -d "$builds_dir/agent-updates/current"; then
-    active_version="$(sudo ls "$builds_dir/agent-updates/current/" 2>/dev/null | sort -V | tail -1 || true)"
+    active_version="$(sudo find "$builds_dir/agent-updates/current" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort -V | tail -1 || true)"
   fi
   if [[ -n "$active_version" ]]; then
     echo "[cleanup] versao ativa: $active_version (preservada)"
@@ -1495,7 +1526,10 @@ cleanup_temp_files() {
   echo "[cleanup] limpando temp files..."
   # Staging de instaladores P2P (agent-side, já limpos pelo agente)
   sudo rm -rf /tmp/Discovery 2>/dev/null || true
-  sudo rm -rf "${DISCOVERY_API_BASE:-/opt/discovery-api}/shared/tmp" 2>/dev/null || true
+  local api_tmp="${DISCOVERY_API_SHARED:-${DISCOVERY_API_BASE:-/opt/discovery-api}/shared}/tmp"
+  if sudo test -d "$api_tmp"; then
+    sudo find "$api_tmp" -mindepth 1 -delete 2>/dev/null || true
+  fi
   # Temp do sistema (arquivos com mais de 7 dias)
   sudo find /tmp -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null || true
   echo "[cleanup] temp files limpos"
@@ -1531,11 +1565,15 @@ configure_update_build_settings() {
 
   local menu_notice=""
   while true; do
-    # Batch read all 7 keys in a single sudo awk call instead of 7 forks.
-    local cur_clean="1" cur_os_updates="1" cur_branch="release" cur_nginx="1" cur_keep="5" cur_timeout="1800" cur_cgo="1"
+    # Batch read all 7 keys in a single sudo awk call (first-occurrence wins).
+    local cur_clean="1" cur_os_updates="0" cur_branch="release" cur_nginx="1" cur_keep="5" cur_timeout="1800" cur_cgo="1"
+    local -A _seen_cfg=()
     if sudo test -f "$env_file" 2>/dev/null; then
       while IFS='=' read -r _k _v; do
+        _k="${_k%$'\r'}"
         _v="${_v%$'\r'}"
+        [[ -n "${_seen_cfg[$_k]:-}" ]] && continue
+        _seen_cfg[$_k]=1
         case "$_k" in
           DISCOVERY_CLEAN_BUILD)                 [[ -n "$_v" ]] && cur_clean="$_v" ;;
           DISCOVERY_APPLY_SYSTEM_UPDATES)        [[ -n "$_v" ]] && cur_os_updates="$_v" ;;
@@ -1681,31 +1719,25 @@ configure_update_build_settings() {
     esac
   done
 
-  local clean_build_final
+  local clean_build_final cgo_final need_api_restart=0
+  local -a changed_vars=()
   clean_build_final="$(_read_env_or_default "DISCOVERY_CLEAN_BUILD" "1")"
-  if [[ "$clean_build_changed" -eq 1 && "$clean_build_final" != "$clean_build_initial" ]]; then
-    echo
-    warn "DISCOVERY_CLEAN_BUILD foi alterado; o cache Go do rebuild do agente na API le essa variavel no startup."
-    local restart_choice
-    read -r -p "Reiniciar discovery-api agora para aplicar na API? (s/N): " restart_choice
-    restart_choice="$(printf '%s' "${restart_choice:-n}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-    case "$restart_choice" in
-      s|sim|y|yes|1)
-        sudo systemctl restart discovery-api && log "discovery-api reiniciada." || warn "Falha ao reiniciar discovery-api." ;;
-      *)
-        log "Restart nao executado. Quando puder, rode: sudo systemctl restart discovery-api" ;;
-    esac
-  fi
-
-  local cgo_final
   cgo_final="$(_read_env_or_default "DISCOVERY_AGENT_CGO_ENABLED" "1")"
+  if [[ "$clean_build_changed" -eq 1 && "$clean_build_final" != "$clean_build_initial" ]]; then
+    need_api_restart=1
+    changed_vars+=("DISCOVERY_CLEAN_BUILD")
+  fi
   if [[ "$cgo_enabled_changed" -eq 1 && "$cgo_final" != "$cgo_enabled_initial" ]]; then
+    need_api_restart=1
+    changed_vars+=("DISCOVERY_AGENT_CGO_ENABLED")
+  fi
+  if [[ "$need_api_restart" -eq 1 ]]; then
     echo
-    warn "DISCOVERY_AGENT_CGO_ENABLED foi alterado; a discovery-api le essa variavel no startup e o proximo rebuild do agente usa o valor."
-    local cgo_restart_choice
-    read -r -p "Reiniciar discovery-api agora para aplicar na API? (s/N): " cgo_restart_choice
-    cgo_restart_choice="$(printf '%s' "${cgo_restart_choice:-n}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-    case "$cgo_restart_choice" in
+    warn "${changed_vars[*]} alterado(s); a discovery-api le essas variaveis no startup."
+    local restart_choice=""
+    safe_read "Reiniciar discovery-api agora para aplicar na API? (s/N): " restart_choice || restart_choice="n"
+    restart_choice="$(trim_lower "${restart_choice:-n}")"
+    case "$restart_choice" in
       s|sim|y|yes|1)
         sudo systemctl restart discovery-api && log "discovery-api reiniciada." || warn "Falha ao reiniciar discovery-api." ;;
       *)
@@ -1860,20 +1892,42 @@ configure_turnstile_settings() {
     echo
     log "Configuracao do Turnstile salva em $env_file (preservada em futuros --mode update)."
     local apply_now=""
-    read -r -p "Aplicar agora (regenerar config do Nginx e reiniciar discovery-api)? (S/n): " apply_now
-    apply_now="$(printf '%s' "${apply_now:-s}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    safe_read "Aplicar agora (rebuild do portal web, config Nginx e restart discovery-api)? (S/n): " apply_now || apply_now="n"
+    apply_now="$(trim_lower "${apply_now:-s}")"
     case "$apply_now" in
       s|sim|y|yes|1)
         DISCOVERY_SITE_BASE="${DISCOVERY_SITE_BASE:-/opt/discovery-site}"
+        DISCOVERY_SITE_SOURCE="${DISCOVERY_SITE_SOURCE:-${DISCOVERY_SITE_BASE}/source}"
         DISCOVERY_SITE_CURRENT="${DISCOVERY_SITE_CURRENT:-${DISCOVERY_SITE_BASE}/current}"
         load_existing_tls_defaults
+        load_existing_site_realtime_defaults
+        normalize_site_realtime_settings
+        # VITE_TURNSTILE_* sao embutidas no bundle em build-time: sem rebuild do
+        # portal, ativar o Turnstile na API trava todos os logins.
+        if declare -F publish_site >/dev/null 2>&1 && sudo -u discovery-api test -d "${DISCOVERY_SITE_SOURCE}/.git" 2>/dev/null; then
+          log "Recompilando portal web para embutir configuracoes VITE_TURNSTILE_*..."
+          if publish_site; then
+            if declare -F _site_vite_env_hash >/dev/null 2>&1 && declare -F _site_vite_env_stamp_file >/dev/null 2>&1; then
+              printf '%s\n' "$(_site_vite_env_hash)" | sudo -u discovery-api tee "$(_site_vite_env_stamp_file)" >/dev/null 2>&1 || true
+            fi
+          else
+            warn "Falha ao recompilar portal web (login pode falhar ate rodar --mode update)."
+          fi
+        else
+          warn "Fonte do portal web nao encontrada; execute '--mode update' para atualizar o bundle VITE_TURNSTILE_*."
+        fi
         write_site_proxy_config || warn "Falha ao atualizar config do Nginx (nao-bloqueante)"
         if sudo systemctl list-unit-files --no-legend discovery-api.service 2>/dev/null | grep -q .; then
           sudo systemctl restart discovery-api && log "discovery-api reiniciada com Turnstile atualizado." || warn "Falha ao reiniciar discovery-api."
         fi
+        if sudo systemctl list-unit-files --no-legend nginx.service 2>/dev/null | grep -q .; then
+          if sudo nginx -t >/dev/null 2>&1; then
+            sudo systemctl reload nginx || warn "Falha ao recarregar nginx."
+          fi
+        fi
         ;;
       *)
-        log "Aplicacao imediata adiada. Execute '--mode update' ou reinicie discovery-api e nginx."
+        log "Aplicacao imediata adiada. Execute '--mode update' para recompilar o portal e reiniciar os servicos."
         ;;
     esac
   fi
