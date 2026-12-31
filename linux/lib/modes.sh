@@ -1531,33 +1531,46 @@ configure_update_build_settings() {
 
   local menu_notice=""
   while true; do
-    local cur_clean cur_os_updates cur_branch cur_nginx cur_keep cur_timeout cur_cgo
-    cur_clean="$(_read_env_or_default "DISCOVERY_CLEAN_BUILD" "1")"
-    cur_os_updates="$(_read_env_or_default "DISCOVERY_APPLY_SYSTEM_UPDATES" "1")"
-    cur_branch="$(_read_env_or_default "DISCOVERY_GIT_BRANCH" "release")"
-    cur_nginx="$(_read_env_or_default "DISCOVERY_REFRESH_INFRA_CONFIG" "1")"
-    cur_keep="$(_read_env_or_default "DISCOVERY_KEEP_RELEASES" "5")"
-    cur_timeout="$(_read_env_or_default "DISCOVERY_AGENT_REBUILD_TIMEOUT_SECONDS" "1800")"
-    cur_cgo="$(_read_env_or_default "DISCOVERY_AGENT_CGO_ENABLED" "1")"
+    # Batch read all 7 keys in a single sudo awk call instead of 7 forks.
+    local cur_clean="1" cur_os_updates="1" cur_branch="release" cur_nginx="1" cur_keep="5" cur_timeout="1800" cur_cgo="1"
+    if sudo test -f "$env_file" 2>/dev/null; then
+      while IFS='=' read -r _k _v; do
+        _v="${_v%$'\r'}"
+        case "$_k" in
+          DISCOVERY_CLEAN_BUILD)                 [[ -n "$_v" ]] && cur_clean="$_v" ;;
+          DISCOVERY_APPLY_SYSTEM_UPDATES)        [[ -n "$_v" ]] && cur_os_updates="$_v" ;;
+          DISCOVERY_GIT_BRANCH)                  [[ -n "$_v" ]] && cur_branch="$_v" ;;
+          DISCOVERY_REFRESH_INFRA_CONFIG)        [[ -n "$_v" ]] && cur_nginx="$_v" ;;
+          DISCOVERY_KEEP_RELEASES)               [[ -n "$_v" ]] && cur_keep="$_v" ;;
+          DISCOVERY_AGENT_REBUILD_TIMEOUT_SECONDS) [[ -n "$_v" ]] && cur_timeout="$_v" ;;
+          DISCOVERY_AGENT_CGO_ENABLED)           [[ -n "$_v" ]] && cur_cgo="$_v" ;;
+        esac
+      done < <(sudo awk '
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        {
+          eq = index($0, "=")
+          if (eq > 1) print $0
+        }' "$env_file" 2>/dev/null || true)
+    fi
 
-    local clean_label="Limpo (1)"
-    [[ "$cur_clean" == "0" ]] && clean_label="Incremental (0)"
-    local os_label="Ativo (1)"
-    [[ "$cur_os_updates" == "0" ]] && os_label="Desativado (0)"
-    local nginx_label="Sim (1)"
-    [[ "$cur_nginx" == "0" ]] && nginx_label="Nao (0)"
-    local cgo_label="Ativo (1)"
-    [[ "$cur_cgo" == "0" ]] && cgo_label="Desativado (0)"
+    local clean_label="${UI_YELLOW}Limpo (1)${UI_RESET}"
+    [[ "$cur_clean" == "0" ]] && clean_label="${UI_GREEN}Incremental (0)${UI_RESET}"
+    local os_label="${UI_GREEN}Ativo (1)${UI_RESET}"
+    [[ "$cur_os_updates" == "0" ]] && os_label="${UI_DIM}Desativado (0)${UI_RESET}"
+    local nginx_label="${UI_GREEN}Sim (1)${UI_RESET}"
+    [[ "$cur_nginx" == "0" ]] && nginx_label="${UI_DIM}Nao (0)${UI_RESET}"
+    local cgo_label="${UI_GREEN}Ativo (1)${UI_RESET}"
+    [[ "$cur_cgo" == "0" ]] && cgo_label="${UI_DIM}Desativado (0)${UI_RESET}"
 
     wizard_header "Configuracoes avancadas de build e update" "Manutencao"
     printf ' %sArquivo:%s %s\n\n' "$UI_DIM" "$UI_RESET" "$env_file"
-    printf '  %s1)%s Modo de build (API/portal/Go): %s\n' "$UI_BOLD" "$UI_RESET" "$clean_label"
-    printf '  %s2)%s Updates automaticos do SO (apt): %s\n' "$UI_BOLD" "$UI_RESET" "$os_label"
-    printf '  %s3)%s Canal/branch de update: %s\n' "$UI_BOLD" "$UI_RESET" "$cur_branch"
-    printf '  %s4)%s Regenerar config do Nginx no update: %s\n' "$UI_BOLD" "$UI_RESET" "$nginx_label"
-    printf '  %s5)%s Releases antigas mantidas para rollback: %s\n' "$UI_BOLD" "$UI_RESET" "$cur_keep"
-    printf '  %s6)%s Timeout de espera do rebuild do agente (s): %s\n' "$UI_BOLD" "$UI_RESET" "$cur_timeout"
-    printf '  %s7)%s CGO_ENABLED no build do agente (HW/OpenH264): %s\n' "$UI_BOLD" "$UI_RESET" "$cgo_label"
+    printf '  %s1)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "Modo de build (API/portal/Go)" "$clean_label"
+    printf '  %s2)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "Updates automaticos do SO (apt)" "$os_label"
+    printf '  %s3)%s %-49s %s%s%s\n' "$UI_BOLD" "$UI_RESET" "Canal/branch de update [travada]" "$UI_CYAN" "$cur_branch" "$UI_RESET"
+    printf '  %s4)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "Regenerar config do Nginx no update" "$nginx_label"
+    printf '  %s5)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "Releases antigas mantidas para rollback" "$cur_keep"
+    printf '  %s6)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "Timeout de espera do rebuild do agente (s)" "$cur_timeout"
+    printf '  %s7)%s %-49s %s\n' "$UI_BOLD" "$UI_RESET" "CGO_ENABLED no build do agente (HW/OpenH264)" "$cgo_label"
     echo
     printf '  %s0)%s Voltar\n' "$UI_DIM" "$UI_RESET"
     ui_divider

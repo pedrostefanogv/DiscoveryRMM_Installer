@@ -27,15 +27,13 @@ resolve_apply_system_updates_value() {
   local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
   local value="${DISCOVERY_APPLY_SYSTEM_UPDATES:-}"
   local default_value="1"
-  if [[ -z "$value" && "${LOG_CONTEXT:-install}" == "update" ]]; then
-    # No modo update, upgrades de SO sao opt-in (evita restart inesperado de
-    # postgres/nginx e janelas imprevisiveis durante deploy da aplicacao).
-    printf '0'
-    return 0
-  fi
   if [[ -z "$value" ]] && sudo test -f "$env_file" 2>/dev/null; then
     default_value="0"
     value="$(sudo awk -F= '/^DISCOVERY_APPLY_SYSTEM_UPDATES=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+  elif [[ -z "$value" && "${LOG_CONTEXT:-install}" == "update" ]]; then
+    # Sem discovery.env/valor explicito no modo update, upgrades de SO sao opt-in.
+    printf '0'
+    return 0
   fi
   # Tolera CR/espacos (discovery.env editado no Windows): sem isso um "1" com
   # CR nao casaria o case e cairia no default 0, desabilitando updates.

@@ -538,11 +538,13 @@ for sample in "release" "dev" "feature/arm64" "-invalida" "../traversal" "ok_1.0
 done
 [[ "$PARITY_OK" -eq 1 ]] && ok "paridade is_valid_branch_syntax OK"
 
-echo "== 19. resolve_apply_system_updates_value no modo update (opt-in) =="
+echo "== 19. resolve_apply_system_updates_value respeita discovery.env e default 0 no update =="
 UPDATE_ENV="$TEST_TMP/update_os.env"
 echo "DISCOVERY_APPLY_SYSTEM_UPDATES=1" > "$UPDATE_ENV"
-expect_eq "$(LOG_CONTEXT=update DISCOVERY_APPLY_SYSTEM_UPDATES='' DISCOVERY_ENV_FILE="$UPDATE_ENV" resolve_apply_system_updates_value)" "0" "modo update desabilita apt upgrade por padrao"
-expect_eq "$(LOG_CONTEXT=update DISCOVERY_APPLY_SYSTEM_UPDATES=1 DISCOVERY_ENV_FILE="$UPDATE_ENV" resolve_apply_system_updates_value)" "1" "modo update respeita opt-in explicito DISCOVERY_APPLY_SYSTEM_UPDATES=1"
+expect_eq "$(LOG_CONTEXT=update DISCOVERY_APPLY_SYSTEM_UPDATES='' DISCOVERY_ENV_FILE="$UPDATE_ENV" resolve_apply_system_updates_value)" "1" "modo update respeita DISCOVERY_APPLY_SYSTEM_UPDATES=1 gravado no discovery.env"
+echo "DISCOVERY_APPLY_SYSTEM_UPDATES=0" > "$UPDATE_ENV"
+expect_eq "$(LOG_CONTEXT=update DISCOVERY_APPLY_SYSTEM_UPDATES='' DISCOVERY_ENV_FILE="$UPDATE_ENV" resolve_apply_system_updates_value)" "0" "modo update respeita DISCOVERY_APPLY_SYSTEM_UPDATES=0 gravado no discovery.env"
+expect_eq "$(LOG_CONTEXT=update DISCOVERY_APPLY_SYSTEM_UPDATES='' DISCOVERY_ENV_FILE="$TEST_TMP/nao_existe.env" resolve_apply_system_updates_value)" "0" "modo update sem discovery.env desabilita apt upgrade por padrao"
 
 echo "== 20. ensure_installer_user_from_root nao chama chpasswd sem senha =="
 cat > "$BIN/useradd" <<'STUB'
