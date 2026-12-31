@@ -487,7 +487,7 @@ echo "== 15. Sourcing completo na ordem do instalador + declare -F criticos =="
   done
   for fn in remove_selfupdate_automation cleanup_all run_update_stage print_update_summary \
             render_discovery_logo_lines is_valid_install_branch_syntax _is_non_full_installer_mode \
-            init_installer_log_file tui_viewport_start tui_viewport_stop; do
+            init_installer_log_file tui_viewport_start tui_viewport_stop validate_nats_security_inputs; do
     declare -F "$fn" >/dev/null 2>&1 || exit 1
   done
 ) && ok "todas as funcoes criticas existem apos sourcing em ordem" || bad "funcao critica ausente apos sourcing em ordem"

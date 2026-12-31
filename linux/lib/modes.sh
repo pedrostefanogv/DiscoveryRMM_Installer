@@ -801,7 +801,8 @@ apply_nats_reconfiguration_only() {
   WIZARD_SHOW_BACK_HINT="$prev_back_hint"
   WIZARD_REPROMPT=0
 
-  validate_security_inputs
+  # update-nats nao altera Postgres: valida apenas credenciais NATS.
+  validate_nats_security_inputs
   normalize_nats_settings
   normalize_site_realtime_settings
   load_existing_nats_defaults

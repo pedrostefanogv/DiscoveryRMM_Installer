@@ -230,24 +230,7 @@ normalize_tls_certificate_provider() {
   fi
 }
 
-validate_security_inputs() {
-  # Senha Postgres: obrigatoria, comprimento minimo + rejeicao de placeholders e caracteres perigosos.
-  [[ -n "${POSTGRES_PASSWORD:-}" ]] || fail "POSTGRES_PASSWORD nao informada."
-  if (( ${#POSTGRES_PASSWORD} < 12 )); then
-    fail "POSTGRES_PASSWORD precisa ter pelo menos 12 caracteres."
-  fi
-  if [[ "$POSTGRES_PASSWORD" == *";"* || "$POSTGRES_PASSWORD" == *"'"* || "$POSTGRES_PASSWORD" == *"\""* || "$POSTGRES_PASSWORD" =~ [[:space:]] ]]; then
-    fail "POSTGRES_PASSWORD contem caracteres invalidos (nao use ';', aspas ou espacos)."
-  fi
-  local pw_lower
-  pw_lower="$(trim_lower "$POSTGRES_PASSWORD")"
-  local weak_password
-  for weak_password in "troque-esta-senha" "changeme" "changeme123" "password" "password1" "password123" "123456" "12345678" "admin123" "discovery" "discovery123"; do
-    if [[ "$pw_lower" == "$weak_password" ]]; then
-      fail "POSTGRES_PASSWORD usa um valor de exemplo/placeholder; defina uma senha forte e unica."
-    fi
-  done
-
+validate_nats_security_inputs() {
   local effective_nats_password
   effective_nats_password="${NATS_AUTH_PASSWORD:-${NATS_PASSWORD:-}}"
   [[ -n "$effective_nats_password" ]] || fail "Senha NATS nao informada."
@@ -267,6 +250,27 @@ validate_security_inputs() {
   if [[ -n "$effective_nats_user" && ! "$effective_nats_user" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
     fail "NATS_USER invalido: use 1-64 caracteres de [A-Za-z0-9._-]."
   fi
+}
+
+validate_security_inputs() {
+  # Senha Postgres: obrigatoria, comprimento minimo + rejeicao de placeholders e caracteres perigosos.
+  [[ -n "${POSTGRES_PASSWORD:-}" ]] || fail "POSTGRES_PASSWORD nao informada."
+  if (( ${#POSTGRES_PASSWORD} < 12 )); then
+    fail "POSTGRES_PASSWORD precisa ter pelo menos 12 caracteres."
+  fi
+  if [[ "$POSTGRES_PASSWORD" == *";"* || "$POSTGRES_PASSWORD" == *"'"* || "$POSTGRES_PASSWORD" == *"\""* || "$POSTGRES_PASSWORD" =~ [[:space:]] ]]; then
+    fail "POSTGRES_PASSWORD contem caracteres invalidos (nao use ';', aspas ou espacos)."
+  fi
+  local pw_lower
+  pw_lower="$(trim_lower "$POSTGRES_PASSWORD")"
+  local weak_password
+  for weak_password in "troque-esta-senha" "changeme" "changeme123" "password" "password1" "password123" "123456" "12345678" "admin123" "discovery" "discovery123"; do
+    if [[ "$pw_lower" == "$weak_password" ]]; then
+      fail "POSTGRES_PASSWORD usa um valor de exemplo/placeholder; defina uma senha forte e unica."
+    fi
+  done
+
+  validate_nats_security_inputs
 
   # Identificadores PostgreSQL entram interpolados em SQL — exigir identificador
   # valido elimina quebra/injecao via aspas/semicolon.
