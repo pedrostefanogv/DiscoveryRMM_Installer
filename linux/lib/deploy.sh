@@ -1811,8 +1811,14 @@ update_remote_access_environment_file() {
   umask "$old_umask"
   trap 'rm -f "${tmp_file:-}" 2>/dev/null || true' RETURN
 
-  # Copia todas as linhas que NAO pertencem aos blocos reescritos abaixo.
-  if ! sudo awk '!/^RemoteAccess__/ && !/^RemoteDebug__/' "$env_file" > "$tmp_file"; then
+  # Copia todas as linhas que NAO pertencem aos blocos reescritos abaixo
+  # (inclui comentarios de Debug Remoto para evitar duplicacao a cada update).
+  if ! sudo awk '
+    !/^RemoteAccess__/ &&
+    !/^RemoteDebug__/ &&
+    !/^# ── Debug Remoto/ &&
+    !/^# O teto vem de REMOTE_SESSION_MAX_DURATION_HOURS/
+  ' "$env_file" > "$tmp_file"; then
     rm -f "$tmp_file" 2>/dev/null || true
     fail "Falha ao filtrar $env_file durante atualizacao de RemoteAccess."
   fi

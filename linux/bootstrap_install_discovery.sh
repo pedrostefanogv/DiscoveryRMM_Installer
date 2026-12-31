@@ -770,6 +770,126 @@ choose_branch_interactive() {
   done
 }
 
+bootstrap_show_server_info_paginated() {
+  local env_file="/etc/discovery-api/discovery.env"
+  local can_read=0
+  if [[ "$EUID" -eq 0 && -f "$env_file" ]]; then
+    can_read=1
+  elif run_privileged test -f "$env_file" 2>/dev/null; then
+    can_read=1
+  fi
+
+  if [[ "$can_read" -ne 1 ]]; then
+    bootstrap_header "Dados do servidor" "Info"
+    echo "  Arquivo $env_file nao encontrado." >&2
+    bootstrap_divider
+    read -r -p "Pressione Enter para voltar ao menu..." _ || true
+    return 0
+  fi
+
+  local -a page_titles=(
+    "Geral & Operacao"
+    "NATS & Realtime"
+    "Seguranca, TLS & Auth"
+    "Acesso Remoto & Debug"
+    "Storage & Web Push"
+  )
+  local -a p1=() p2=() p3=() p4=() p5=()
+
+  local line key val key_up is_secret formatted
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*# ]] && continue
+    [[ "$line" != *=* ]] && continue
+    key="${line%%=*}"
+    val="${line#*=}"
+    key_up="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
+    is_secret=0
+    if [[ "$key_up" =~ PASSWORD|PASSWD|SEED|TOKEN|SECRET|EAB|HMAC|SIGNINGKEY|CONNECTIONSTRINGS|PRIVATEKEY|ACCESS_KEY|ACCESSKEY|PAT ]]; then
+      is_secret=1
+    fi
+    if [[ "$is_secret" -eq 1 ]]; then
+      val="********"
+    elif [[ -z "$val" ]]; then
+      val="(vazio)"
+    fi
+    formatted="$(printf '  %s%-38s%s %s' "$BS_CYAN" "$key" "$BS_RESET" "$val")"
+
+    case "$key" in
+      Nats__*|NATS_*|DISCOVERY_SITE_*)
+        p2+=("$formatted") ;;
+      Authentication__*|Security__*|TLS_*|ZEROSSL_*|LETSENCRYPT_*|TURNSTILE_*|AgentMtls__*|DISCOVERY_FIDO2_*|DISCOVERY_ADDITIONAL_*)
+        p3+=("$formatted") ;;
+      RemoteAccess__*|RemoteDebug__*)
+        p4+=("$formatted") ;;
+      ObjectStorage__*|DISCOVERY_OBJECT_STORAGE_*|RUSTFS_*|Push__*)
+        p5+=("$formatted") ;;
+      *)
+        p1+=("$formatted") ;;
+    esac
+  done < <(
+    if [[ "$EUID" -eq 0 ]]; then
+      cat "$env_file"
+    else
+      run_privileged cat "$env_file"
+    fi
+  )
+
+  local total_pages="${#page_titles[@]}"
+  local page_idx=1
+  while true; do
+    bootstrap_header "Dados do servidor (${page_idx}/${total_pages}) — ${page_titles[$((page_idx - 1))]}" "Info ${page_idx}/${total_pages}"
+
+    # Barra compacta de abas
+    local tabs=" " t
+    for (( t = 1; t <= total_pages; t++ )); do
+      if (( t == page_idx )); then
+        tabs+="${BS_BOLD}${BS_CYAN}[${t}] ${page_titles[$((t - 1))]}${BS_RESET}  "
+      else
+        tabs+="${BS_DIM}${t}) ${page_titles[$((t - 1))]}${BS_RESET}  "
+      fi
+    done
+    printf '%s\n' "$tabs" >&2
+    bootstrap_divider
+
+    local -a current_lines=()
+    case "$page_idx" in
+      1) current_lines=("${p1[@]}") ;;
+      2) current_lines=("${p2[@]}") ;;
+      3) current_lines=("${p3[@]}") ;;
+      4) current_lines=("${p4[@]}") ;;
+      5) current_lines=("${p5[@]}") ;;
+    esac
+
+    if (( ${#current_lines[@]} == 0 )); then
+      printf '  %s(nenhuma chave nesta secao)%s\n' "$BS_DIM" "$BS_RESET" >&2
+    else
+      local entry
+      for entry in "${current_lines[@]}"; do
+        printf '%s\n' "$entry" >&2
+      done
+    fi
+
+    bootstrap_divider
+    printf '  %s[n/Enter]%s Proxima  %s[a]%s Anterior  %s[1-%d]%s Secao  %s[0/v]%s Voltar ao menu\n' \
+      "$BS_BOLD" "$BS_RESET" "$BS_BOLD" "$BS_RESET" "$BS_BOLD" "$total_pages" "$BS_RESET" "$BS_BOLD" "$BS_RESET" >&2
+    local nav=""
+    read -r -p "Navegacao [n]: " nav || return 0
+    nav="$(printf '%s' "${nav:-n}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    case "$nav" in
+      0|v|voltar|back|q|sair) return 0 ;;
+      n|next|p|prox)
+        if (( page_idx < total_pages )); then page_idx=$((page_idx + 1)); else page_idx=1; fi ;;
+      a|prev|ant)
+        if (( page_idx > 1 )); then page_idx=$((page_idx - 1)); else page_idx="$total_pages"; fi ;;
+      1|2|3|4|5)
+        page_idx="$nav" ;;
+      *) ;;
+    esac
+  done
+}
+
 choose_operation_mode_interactive() {
   local installed=0
   if _bootstrap_is_installed; then
@@ -841,22 +961,7 @@ choose_operation_mode_interactive() {
         return
         ;;
       4|info|server|dados)
-        bootstrap_header "Dados locais (/etc/discovery-api)" "Info"
-        if run_privileged test -f /etc/discovery-api/discovery.env 2>/dev/null; then
-          run_privileged awk -F= '
-            {
-              v = toupper($1)
-              if (NF > 1 && v ~ /PASSWORD|PASSWD|SEED|TOKEN|SECRET|EAB|HMAC|SIGNINGKEY|CONNECTIONSTRINGS|PRIVATEKEY|ACCESS_KEY|ACCESSKEY|PAT/) {
-                print "  " $1 "=********"
-              } else {
-                print "  " $0
-              }
-            }' /etc/discovery-api/discovery.env >&2 || true
-        else
-          echo "  Arquivo /etc/discovery-api/discovery.env nao encontrado." >&2
-        fi
-        bootstrap_divider
-        read -r -p "Pressione Enter para voltar ao menu..." _ || true
+        bootstrap_show_server_info_paginated
         ;;
       5|maintenance|advanced|manutencao)
         printf 'maintenance'
