@@ -71,7 +71,11 @@ load_update_defaults() {
   create_directories
 
   # Update e sempre manual: garante que nenhuma automatizacao antiga remain.
-  remove_selfupdate_automation
+  if declare -F remove_selfupdate_automation >/dev/null 2>&1; then
+    remove_selfupdate_automation
+  else
+    warn "Helper remove_selfupdate_automation ausente (verifique versao/ref do instalador)."
+  fi
 
   # Builds (.NET/npm/Go) precisam de disco; falha cedo com mensagem clara.
   check_disk_space "${DISCOVERY_API_BASE:-/opt}" 2048
@@ -81,7 +85,7 @@ load_update_defaults() {
   # em update_agent() e update_all_components(), onde o go.mod ja reflete a
   # branch atual do servidor (upgrade/downgrade v2<->v3 corretos).
 
-  trap cleanup_on_exit EXIT
+  trap cleanup_all EXIT INT TERM
   setup_git_askpass
 }
 
@@ -548,35 +552,129 @@ prompt_update_scope() {
   done
 }
 
-# ── Update: main entry point ──────────────────────────────────────────────
+# ── Update: stage runner & summary ────────────────────────────────────────
+UPDATE_STAGE_RESULTS=()   # entries: "id|label|status|duration_s"
+UPDATE_STAGE_INDEX=0
+UPDATE_STAGE_TOTAL=0
 
-apply_stack_update_only() {
-  set_log_context "update"
-  log "Modo de update da stack"
+_run_update_stage_command() {
+  if [[ -n "${DISCOVERY_INSTALLER_LOG_FILE:-}" && "${TUI_VIEWPORT_ACTIVE:-0}" -eq 1 ]]; then
+    # Envia saida completa para o arquivo de log e mostra linhas compactas
+    # na regiao rolavel do viewport sem quebrar o cabecalho fixo.
+    local pipefail_was_on=0
+    if [[ -o pipefail ]]; then pipefail_was_on=1; fi
+    set +o pipefail
+    local rc=0
+    "$@" 2>&1 | while IFS= read -r _line || [[ -n "$_line" ]]; do
+      _write_installer_log_line "$_line"
+      local _clean
+      _clean="$(printf '%s' "$_line" | _strip_ansi)"
+      [[ -n "$_clean" ]] && printf '%s\n' "$_clean"
+    done
+    rc="${PIPESTATUS[0]}"
+    if [[ "$pipefail_was_on" -eq 1 ]]; then set -o pipefail; fi
+    return "$rc"
+  fi
+  "$@"
+}
 
-  local update_scope="" scope_rc=0
-  update_scope="$(prompt_update_scope)" || scope_rc=$?
-  if (( scope_rc == ${WIZARD_BACK_RC:-10} )); then
-    return "${WIZARD_BACK_RC:-10}"
-  elif (( scope_rc != 0 )); then
-    return "$scope_rc"
+run_update_stage() {
+  local stage_id="$1"
+  local stage_label="$2"
+  shift 2
+
+  local allow_fail=0
+  if [[ "${1:-}" == "--allow-fail" ]]; then
+    allow_fail=1
+    shift
   fi
 
-  # JetStream antes de tudo: o reparo de permissões é estado de filesystem e
-  # precisa valer mesmo se o upgrade do SO reiniciar a máquina no meio do update.
-  ensure_nats_jetstream_store_access --warn-only || true
+  local idx="$UPDATE_STAGE_INDEX"
+  UPDATE_STAGE_INDEX=$((UPDATE_STAGE_INDEX + 1))
 
-  # Atualiza o SO (apt-get update + upgrade) ANTES de qualquer build.
-  apply_system_updates
+  if [[ "${TUI_VIEWPORT_ACTIVE:-0}" -eq 1 ]]; then
+    TUI_STAGE_STATUSES[$idx]="running"
+    TUI_STAGE_ELAPSED[$idx]=""
+    tui_viewport_render_header
+  else
+    ui_section "[${UPDATE_STAGE_INDEX}/${UPDATE_STAGE_TOTAL}] ${stage_label}"
+  fi
 
-  load_update_defaults
+  local started_at ended_at elapsed rc=0 status="ok"
+  started_at="$(date +%s)"
+  if _run_update_stage_command "$@"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  ended_at="$(date +%s)"
+  elapsed=$((ended_at - started_at))
 
-  # Revalida o store e sobe o NATS se estiver caído ANTES de atualizar/reiniciar
-  # os componentes. Sem isso a API não conecta no NATS, o health-check falha e o
-  # update aborta sem rollback (ocorrido no .82 em 14/10).
-  ensure_nats_jetstream_store_access --warn-only || true
-  ensure_nats_service_running || true
+  if (( rc == 0 )); then
+    status="ok"
+    if [[ "${TUI_VIEWPORT_ACTIVE:-0}" -eq 1 ]]; then
+      TUI_STAGE_STATUSES[$idx]="ok"
+      TUI_STAGE_ELAPSED[$idx]="${elapsed}"
+      tui_viewport_render_header
+    fi
+    ui_ok "${stage_label} (${elapsed}s)"
+  elif (( allow_fail == 1 )); then
+    status="warn"
+    if [[ "${TUI_VIEWPORT_ACTIVE:-0}" -eq 1 ]]; then
+      TUI_STAGE_STATUSES[$idx]="warn"
+      TUI_STAGE_ELAPSED[$idx]="${elapsed}"
+      tui_viewport_render_header
+    fi
+    warn "${stage_label} falhou com codigo ${rc} (${elapsed}s, nao-bloqueante)"
+  else
+    status="fail"
+    if [[ "${TUI_VIEWPORT_ACTIVE:-0}" -eq 1 ]]; then
+      TUI_STAGE_STATUSES[$idx]="fail"
+      TUI_STAGE_ELAPSED[$idx]="${elapsed}"
+      tui_viewport_render_header
+    fi
+    UPDATE_STAGE_RESULTS+=("${stage_id}|${stage_label}|${status}|${elapsed}")
+    return "$rc"
+  fi
 
+  UPDATE_STAGE_RESULTS+=("${stage_id}|${stage_label}|${status}|${elapsed}")
+  return 0
+}
+
+print_update_summary() {
+  local update_scope="${1:-all}"
+  local final_rc="${2:-0}"
+  printf '\n'
+  ui_divider
+  if (( final_rc == 0 )); then
+    printf ' %s%sResumo do update%s %s(escopo: %s · branch: %s)%s\n' \
+      "$UI_BOLD" "$UI_GREEN" "$UI_RESET" "$UI_DIM" "$update_scope" "${DISCOVERY_GIT_BRANCH:-n/d}" "$UI_RESET"
+  else
+    printf ' %s%sResumo do update — FALHA (codigo %s)%s %s(escopo: %s)%s\n' \
+      "$UI_BOLD" "$UI_RED" "$final_rc" "$UI_RESET" "$UI_DIM" "$update_scope" "$UI_RESET"
+  fi
+  ui_divider
+
+  local entry s_id s_label s_status s_elapsed tag color
+  for entry in "${UPDATE_STAGE_RESULTS[@]}"; do
+    IFS='|' read -r s_id s_label s_status s_elapsed <<< "$entry"
+    case "$s_status" in
+      ok)   tag="[OK]";    color="$UI_GREEN" ;;
+      warn) tag="[AVISO]"; color="$UI_YELLOW" ;;
+      fail) tag="[ERRO]";  color="$UI_RED" ;;
+      *)    tag="[--]";    color="$UI_DIM" ;;
+    esac
+    printf '  %s%-7s%s %s %s(%ss)%s\n' "$color" "$tag" "$UI_RESET" "$s_label" "$UI_DIM" "$s_elapsed" "$UI_RESET"
+  done
+
+  if [[ -n "${DISCOVERY_INSTALLER_LOG_FILE:-}" ]]; then
+    printf '\n  %sLog completo:%s %s\n' "$UI_DIM" "$UI_RESET" "$DISCOVERY_INSTALLER_LOG_FILE"
+  fi
+  ui_divider
+}
+
+_run_update_scope_components() {
+  local update_scope="$1"
   case "$update_scope" in
     all)
       log "Atualizando todos os componentes (API + portal + agent)"
@@ -592,13 +690,78 @@ apply_stack_update_only() {
       update_agent ;;
     *) fail "Escopo de update invalido: $update_scope" ;;
   esac
+}
 
-  # JetStream: o update NAO passa por setup_nats, entao o store_dir precisa ser
-  # revalidado/reparado aqui — foi assim que o .82 ficou com o JetStream
-  # inoperante (permission denied em /opt/discovery-ops) sem nenhum erro.
-  ensure_nats_jetstream_store_access --warn-only || true
+# ── Update: main entry point ──────────────────────────────────────────────
 
-  log "Update da stack concluido (escopo: ${update_scope})"
+apply_stack_update_only() {
+  set_log_context "update"
+  log "Modo de update da stack"
+
+  local update_scope="" scope_rc=0
+  update_scope="$(prompt_update_scope)" || scope_rc=$?
+  if (( scope_rc == ${WIZARD_BACK_RC:-10} )); then
+    return "${WIZARD_BACK_RC:-10}"
+  elif (( scope_rc != 0 )); then
+    return "$scope_rc"
+  fi
+
+  init_installer_log_file "update" || true
+
+  UPDATE_STAGE_RESULTS=()
+  UPDATE_STAGE_INDEX=0
+  local -a stage_labels=(
+    "Preparando permissoes do JetStream"
+    "Pacotes do SO (opt-in)"
+    "Configuracoes e dependencias"
+    "Garantindo servico NATS ativo"
+    "Atualizando componentes (${update_scope})"
+    "Revalidando JetStream"
+  )
+  UPDATE_STAGE_TOTAL="${#stage_labels[@]}"
+
+  if tui_viewport_supported; then
+    tui_viewport_start "Discovery RMM · Atualizacao" "escopo: ${update_scope}" "${stage_labels[@]}" || true
+  fi
+
+  local stage_rc=0
+  # JetStream antes de tudo: o reparo de permissoes e estado de filesystem e
+  # precisa valer mesmo se o upgrade do SO reiniciar a maquina no meio do update.
+  run_update_stage "jetstream_pre" "${stage_labels[0]}" --allow-fail ensure_nats_jetstream_store_access --warn-only || true
+
+  # Atualiza o SO (opt-in no modo update via DISCOVERY_APPLY_SYSTEM_UPDATES=1).
+  run_update_stage "os_updates" "${stage_labels[1]}" --allow-fail apply_system_updates || true
+
+  run_update_stage "defaults" "${stage_labels[2]}" load_update_defaults || stage_rc=$?
+
+  if (( stage_rc == 0 )); then
+    # Atualiza subtitulo do viewport com a branch carregada de discovery.env.
+    if [[ "${TUI_VIEWPORT_ACTIVE:-0}" -eq 1 && -n "${DISCOVERY_GIT_BRANCH:-}" ]]; then
+      TUI_VIEWPORT_SUBTITLE="branch: ${DISCOVERY_GIT_BRANCH} · escopo: ${update_scope}"
+      tui_viewport_render_header
+    fi
+    # Revalida o store e sobe o NATS se estiver caido ANTES de atualizar/reiniciar
+    # os componentes.
+    run_update_stage "nats_ready" "${stage_labels[3]}" --allow-fail ensure_nats_service_running || true
+    run_update_stage "components" "${stage_labels[4]}" _run_update_scope_components "$update_scope" || stage_rc=$?
+    run_update_stage "jetstream_post" "${stage_labels[5]}" --allow-fail ensure_nats_jetstream_store_access --warn-only || true
+  fi
+
+  tui_viewport_stop
+  if declare -F cleanup_git_askpass >/dev/null 2>&1; then
+    cleanup_git_askpass
+  fi
+
+  print_update_summary "$update_scope" "$stage_rc"
+  log "Update da stack concluido (escopo: ${update_scope}, status: ${stage_rc})"
+
+  if [[ "${NON_INTERACTIVE:-0}" -eq 0 && "${DISCOVERY_RETURN_TO_MENU:-0}" -eq 1 ]]; then
+    local _pause=""
+    safe_read "Pressione Enter para voltar ao menu principal..." _pause || true
+    return "${WIZARD_BACK_RC:-10}"
+  fi
+
+  return "$stage_rc"
 }
 
 apply_nats_reconfiguration_only() {
@@ -1431,16 +1594,25 @@ configure_update_build_settings() {
         ;;
       3)
         local new_branch=""
+        warn "Alterar o canal/branch em producao pode executar migrations irreversiveis no banco de dados."
         safe_read "Nova branch/canal [$cur_branch]: " new_branch || continue
         new_branch="${new_branch:-$cur_branch}"
         new_branch="${new_branch#"${new_branch%%[![:space:]]*}"}"
         new_branch="${new_branch%"${new_branch##*[![:space:]]}"}"
-        if [[ "$new_branch" =~ ^[A-Za-z0-9._/-]+$ ]]; then
-          _persist_env_updates "DISCOVERY_GIT_BRANCH" "$new_branch"
-          DISCOVERY_GIT_BRANCH="$new_branch"
-          menu_notice="[OK] Branch de update alterada para: $new_branch"
+        if [[ "$new_branch" == "$cur_branch" ]]; then
+          menu_notice="Branch mantida em: $cur_branch"
+        elif is_valid_install_branch_syntax "$new_branch"; then
+          local confirm_switch=""
+          safe_read "Digite 'TROCAR' para confirmar mudanca '$cur_branch' -> '$new_branch': " confirm_switch || continue
+          if [[ "$confirm_switch" == "TROCAR" ]]; then
+            _persist_env_updates "DISCOVERY_GIT_BRANCH" "$new_branch"
+            DISCOVERY_GIT_BRANCH="$new_branch"
+            menu_notice="[OK] Branch de update alterada para: $new_branch"
+          else
+            menu_notice="Alteracao de branch cancelada."
+          fi
         else
-          menu_notice="[aviso] Branch invalida: '$new_branch'. Use apenas letras, numeros, '.', '_', '/' ou '-'."
+          menu_notice="[aviso] Branch invalida: '$new_branch'. Use letras, numeros, '.', '_', '/' ou '-' (sem '..' e sem iniciar com '-')."
         fi
         ;;
       4)

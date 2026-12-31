@@ -479,6 +479,106 @@ else
 fi
 unset -f install
 
+echo "== 15. Sourcing completo na ordem do instalador + declare -F criticos =="
+(
+  # shellcheck disable=SC1090
+  for mod in common.sh normalize.sh install.sh services.sh certs.sh prompts.sh installer_user.sh deploy.sh modes.sh; do
+    source "$LINUX_DIR/lib/$mod"
+  done
+  for fn in remove_selfupdate_automation cleanup_all run_update_stage print_update_summary \
+            render_discovery_logo_lines is_valid_install_branch_syntax _is_non_full_installer_mode \
+            init_installer_log_file tui_viewport_start tui_viewport_stop; do
+    declare -F "$fn" >/dev/null 2>&1 || exit 1
+  done
+) && ok "todas as funcoes criticas existem apos sourcing em ordem" || bad "funcao critica ausente apos sourcing em ordem"
+
+echo "== 16. run_update_stage (ok, --allow-fail, fail) e print_update_summary =="
+UPDATE_STAGE_RESULTS=()
+UPDATE_STAGE_INDEX=0
+UPDATE_STAGE_TOTAL=3
+TUI_VIEWPORT_ACTIVE=0
+run_update_stage "s1" "Etapa OK" true >/dev/null 2>&1
+expect_eq "$?" "0" "run_update_stage retorna 0 em sucesso"
+run_update_stage "s2" "Etapa Aviso" --allow-fail false >/dev/null 2>&1
+expect_eq "$?" "0" "run_update_stage retorna 0 com --allow-fail"
+run_update_stage "s3" "Etapa Erro" false >/dev/null 2>&1
+expect_eq "$?" "1" "run_update_stage propaga erro sem --allow-fail"
+expect_eq "${#UPDATE_STAGE_RESULTS[@]}" "3" "run_update_stage registra as 3 etapas"
+SUMMARY_OUT="$(print_update_summary "all" 1)"
+if [[ "$SUMMARY_OUT" == *"[OK]"* && "$SUMMARY_OUT" == *"[AVISO]"* && "$SUMMARY_OUT" == *"[ERRO]"* ]]; then
+  ok "print_update_summary exibe [OK], [AVISO] e [ERRO]"
+else
+  bad "print_update_summary nao exibiu todos os status: $SUMMARY_OUT"
+fi
+
+echo "== 17. render_discovery_logo_lines (10 linhas, sem ANSI em mode=none) =="
+UI_COLOR_MODE="none"
+UI_RESET=""
+render_discovery_logo_lines
+expect_eq "${#DISCOVERY_LOGO_LINES[@]}" "10" "logo possui 10 linhas"
+if printf '%s\n' "${DISCOVERY_LOGO_LINES[@]}" | grep -q $'\033'; then
+  bad "logo nao deve emitir ANSI em UI_COLOR_MODE=none"
+else
+  ok "logo sem ANSI em UI_COLOR_MODE=none"
+fi
+
+echo "== 18. Paridade bootstrap vs common/normalize (validacao de branch e voltar) =="
+PARITY_OK=1
+for sample in "release" "dev" "feature/arm64" "-invalida" "../traversal" "ok_1.0" ""; do
+  bs_rc=0; lb_rc=0
+  (
+    eval "$(sed -n '/^is_valid_branch_syntax()/,/^}/p' "$LINUX_DIR/bootstrap_install_discovery.sh")"
+    is_valid_branch_syntax "$sample"
+  ) || bs_rc=$?
+  is_valid_install_branch_syntax "$sample" || lb_rc=$?
+  if [[ "$bs_rc" != "$lb_rc" ]]; then
+    bad "divergencia de sintaxe de branch para '$sample': bootstrap=$bs_rc lib=$lb_rc"
+    PARITY_OK=0
+  fi
+done
+[[ "$PARITY_OK" -eq 1 ]] && ok "paridade is_valid_branch_syntax OK"
+
+echo "== 19. resolve_apply_system_updates_value no modo update (opt-in) =="
+UPDATE_ENV="$TEST_TMP/update_os.env"
+echo "DISCOVERY_APPLY_SYSTEM_UPDATES=1" > "$UPDATE_ENV"
+expect_eq "$(LOG_CONTEXT=update DISCOVERY_APPLY_SYSTEM_UPDATES='' DISCOVERY_ENV_FILE="$UPDATE_ENV" resolve_apply_system_updates_value)" "0" "modo update desabilita apt upgrade por padrao"
+expect_eq "$(LOG_CONTEXT=update DISCOVERY_APPLY_SYSTEM_UPDATES=1 DISCOVERY_ENV_FILE="$UPDATE_ENV" resolve_apply_system_updates_value)" "1" "modo update respeita opt-in explicito DISCOVERY_APPLY_SYSTEM_UPDATES=1"
+
+echo "== 20. ensure_installer_user_from_root nao chama chpasswd sem senha =="
+cat > "$BIN/useradd" <<'STUB'
+#!/bin/bash
+exit 0
+STUB
+cat > "$BIN/usermod" <<'STUB'
+#!/bin/bash
+echo "usermod $*" >> "$TEST_TMP/user_ops.log"
+exit 0
+STUB
+cat > "$BIN/chpasswd" <<'STUB'
+#!/bin/bash
+echo "chpasswd" >> "$TEST_TMP/user_ops.log"
+exit 0
+STUB
+cat > "$BIN/getent" <<'STUB'
+#!/bin/bash
+echo "sudo:x:27:discovery"
+exit 0
+STUB
+cat > "$BIN/id" <<'STUB'
+#!/bin/bash
+if [[ "$1" == "-u" ]]; then echo 1001; exit 0; fi
+if [[ "$1" == "-nG" ]]; then echo "discovery sudo"; exit 0; fi
+exit 0
+STUB
+chmod +x "$BIN/useradd" "$BIN/usermod" "$BIN/chpasswd" "$BIN/getent" "$BIN/id"
+rm -f "$TEST_TMP/user_ops.log"
+ensure_installer_user_from_root "discovery" "" >/dev/null 2>&1
+if [[ -f "$TEST_TMP/user_ops.log" ]] && grep -q "chpasswd" "$TEST_TMP/user_ops.log"; then
+  bad "ensure_installer_user_from_root chamou chpasswd indevidamente"
+else
+  ok "ensure_installer_user_from_root preservou senha de usuario existente"
+fi
+
 echo
 if [[ "$FAILED" -eq 0 ]]; then
   echo "TODOS OS TESTES DE MELHORIAS PASSARAM"

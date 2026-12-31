@@ -141,27 +141,69 @@ prompt_installer_user_password() {
   done
 }
 
+_is_non_full_installer_mode() {
+  if [[ "${UPDATE_STACK_ONLY:-0}" -eq 1 || "${UPDATE_NATS_CONFIG_ONLY:-0}" -eq 1 || "${MAINTENANCE_MODE:-0}" -eq 1 ]]; then
+    return 0
+  fi
+  local mode="${INSTALL_MODE:-${DISCOVERY_INSTALL_MODE:-}}"
+  mode="$(printf '%s' "$mode" | tr '[:upper:]' '[:lower:]')"
+  case "$mode" in
+    update|update-stack|rebuild|upgrade|nats|nats-only|update-nats|maintenance|advanced|manutencao)
+      return 0 ;;
+  esac
+  if declare -F is_discovery_installed >/dev/null 2>&1 && is_discovery_installed; then
+    return 0
+  fi
+  return 1
+}
+
+_setup_temp_sudoers_dropin() {
+  local user_name="$1"
+  local dropin_file="$2"
+  local old_umask
+  old_umask="$(umask)"
+  umask 077
+  printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$user_name" > "$dropin_file"
+  umask "$old_umask"
+  chown root:root "$dropin_file"
+  chmod 440 "$dropin_file"
+  if command -v visudo >/dev/null 2>&1; then
+    if ! visudo -cf "$dropin_file" >/dev/null 2>&1; then
+      rm -f "$dropin_file" 2>/dev/null || true
+      fail "Falha na validacao do sudoers temporario para '$user_name'."
+    fi
+  fi
+}
+
 ensure_installer_user_from_root() {
   local user_name="$1"
-  local user_password="$2"
+  local user_password="${2:-}"
 
   require_cmd useradd
   require_cmd usermod
-  require_cmd chpasswd
 
   if ! getent group sudo >/dev/null 2>&1; then
     fail "Grupo sudo nao encontrado. O instalador espera Debian/Ubuntu com sudo."
   fi
 
   if id -u "$user_name" >/dev/null 2>&1; then
-    log "Usuario instalador '$user_name' ja existe; atualizando senha e garantindo o grupo sudo."
+    if [[ -n "$user_password" ]]; then
+      require_cmd chpasswd
+      log "Usuario instalador '$user_name' ja existe; atualizando senha e garantindo o grupo sudo."
+      printf '%s:%s\n' "$user_name" "$user_password" | chpasswd
+    else
+      log "Usuario instalador '$user_name' ja existe; preservando senha atual."
+    fi
   else
+    require_cmd chpasswd
     log "Criando usuario instalador '$user_name'."
     useradd --create-home --shell /bin/bash "$user_name"
+    printf '%s:%s\n' "$user_name" "$user_password" | chpasswd
   fi
 
-  printf '%s:%s\n' "$user_name" "$user_password" | chpasswd
-  usermod -aG sudo "$user_name"
+  if ! id -nG "$user_name" 2>/dev/null | tr ' ' '\n' | grep -qx sudo; then
+    usermod -aG sudo "$user_name"
+  fi
 }
 
 # O sudo reseta o ambiente ao trocar de usuario. Grava todas as variaveis
@@ -183,56 +225,90 @@ write_root_bootstrap_env_file() {
 }
 
 bootstrap_root_execution() {
-  wizard_header "Usuario instalador (com sudo)" ""
-  echo "Este usuario executa o instalador e as operacoes via sudo."
-  echo "Se ja existir, sera reutilizado."
-  echo
-  warn "O instalador foi executado como root."
-  warn "Para evitar uma instalacao presa ao root, sera criado ou usado um usuario comum com sudo para continuar."
-  warn "Se o usuario ja existir, a senha dele sera ATUALIZADA para a senha informada aqui."
-  echo
+  local reuse_existing_without_password=0
+  local default_user="${DISCOVERY_INSTALL_USER:-discovery}"
 
-  # Em automacao (--non-interactive) o usuario instalador e opt-in: sem a senha
-  # definida, seguimos como root para nao quebrar scripts existentes.
-  if [[ "${NON_INTERACTIVE:-0}" -eq 1 && -z "${DISCOVERY_INSTALL_USER_PASSWORD:-}" ]]; then
-    warn "Modo --non-interactive sem DISCOVERY_INSTALL_USER_PASSWORD: seguindo como root (instalacao presa ao root). Defina a variavel para usar um usuario instalador."
-    return 0
+  # Em servidores ja instalados ou modos update/nats/maintenance, se o usuario
+  # instalador ja existir NAO pedimos senha e NAO rodamos chpasswd (evita
+  # sobrescrever senha conhecida e travar acesso SSH/sudo).
+  if [[ "${DISCOVERY_ROTATE_INSTALL_USER_PASSWORD:-0}" != "1" ]] \
+     && _is_non_full_installer_mode \
+     && is_valid_installer_user_name "$default_user" \
+     && id -u "$default_user" >/dev/null 2>&1; then
+    DISCOVERY_INSTALL_USER="$default_user"
+    reuse_existing_without_password=1
   fi
 
-  if [[ "${NON_INTERACTIVE:-0}" -eq 0 ]]; then
-    echo "Dica: digite 'voltar' (ou '<') para retornar a etapa anterior."
+  if [[ "$reuse_existing_without_password" -eq 1 ]]; then
+    warn "Executando como root em servidor/modo existente: reutilizando '$DISCOVERY_INSTALL_USER' sem alterar senha."
+    ensure_installer_user_from_root "$DISCOVERY_INSTALL_USER" ""
+  else
+    wizard_header "Usuario instalador (com sudo)" ""
+    echo "Este usuario executa o instalador e as operacoes via sudo."
+    echo "Se ja existir, sera reutilizado."
     echo
-  fi
-
-  local root_step=1 rc=0
-  while (( root_step <= 2 )); do
-    rc=0
-    if (( root_step == 1 )); then
-      prompt_installer_user_name || rc=$?
-      if (( rc == ${WIZARD_BACK_RC:-10} )); then
-        if [[ "${DISCOVERY_FROM_BOOTSTRAP:-0}" == "1" ]]; then
-          exit "${WIZARD_BACK_RC:-10}"
-        fi
-        echo "Voce ja esta na primeira etapa (pressione Ctrl+C para cancelar)." >&2
-        continue
-      elif (( rc != 0 )); then
-        return "$rc"
-      fi
-      root_step=2
-    else
-      prompt_installer_user_password || rc=$?
-      if (( rc == ${WIZARD_BACK_RC:-10} )); then
-        DISCOVERY_INSTALL_USER_PASSWORD=""
-        root_step=1
-        continue
-      elif (( rc != 0 )); then
-        return "$rc"
-      fi
-      root_step=3
+    warn "O instalador foi executado como root."
+    warn "Para evitar uma instalacao presa ao root, sera criado ou usado um usuario comum com sudo para continuar."
+    if [[ "${DISCOVERY_ROTATE_INSTALL_USER_PASSWORD:-0}" == "1" ]]; then
+      warn "DISCOVERY_ROTATE_INSTALL_USER_PASSWORD=1: a senha de usuario existente sera ATUALIZADA."
     fi
-  done
+    echo
 
-  ensure_installer_user_from_root "$DISCOVERY_INSTALL_USER" "$DISCOVERY_INSTALL_USER_PASSWORD"
+    # Em automacao (--non-interactive) o usuario instalador e opt-in: sem a senha
+    # definida, seguimos como root para nao quebrar scripts existentes.
+    if [[ "${NON_INTERACTIVE:-0}" -eq 1 && -z "${DISCOVERY_INSTALL_USER_PASSWORD:-}" ]]; then
+      warn "Modo --non-interactive sem DISCOVERY_INSTALL_USER_PASSWORD: seguindo como root (instalacao presa ao root). Defina a variavel para usar um usuario instalador."
+      return 0
+    fi
+
+    if [[ "${NON_INTERACTIVE:-0}" -eq 0 ]]; then
+      echo "Dica: digite 'voltar' (ou '<') para retornar a etapa anterior."
+      echo
+    fi
+
+    local root_step=1 rc=0
+    while (( root_step <= 2 )); do
+      rc=0
+      if (( root_step == 1 )); then
+        prompt_installer_user_name || rc=$?
+        if (( rc == ${WIZARD_BACK_RC:-10} )); then
+          if [[ "${DISCOVERY_FROM_BOOTSTRAP:-0}" == "1" ]]; then
+            exit "${WIZARD_BACK_RC:-10}"
+          fi
+          echo "Voce ja esta na primeira etapa (pressione Ctrl+C para cancelar)." >&2
+          continue
+        elif (( rc != 0 )); then
+          return "$rc"
+        fi
+        # Se o usuario informado ja existe em instalacao existente (e nao pediu
+        # rotacao), preserva a senha atual sem pedir nem rodar chpasswd.
+        if [[ "${DISCOVERY_ROTATE_INSTALL_USER_PASSWORD:-0}" != "1" ]] \
+           && _is_non_full_installer_mode \
+           && id -u "$DISCOVERY_INSTALL_USER" >/dev/null 2>&1; then
+          reuse_existing_without_password=1
+          break
+        fi
+        root_step=2
+      else
+        prompt_installer_user_password || rc=$?
+        if (( rc == ${WIZARD_BACK_RC:-10} )); then
+          DISCOVERY_INSTALL_USER_PASSWORD=""
+          root_step=1
+          continue
+        elif (( rc != 0 )); then
+          return "$rc"
+        fi
+        root_step=3
+      fi
+    done
+
+    if [[ "$reuse_existing_without_password" -eq 1 ]]; then
+      warn "Usuario '$DISCOVERY_INSTALL_USER' ja existe; preservando senha atual."
+      ensure_installer_user_from_root "$DISCOVERY_INSTALL_USER" ""
+    else
+      ensure_installer_user_from_root "$DISCOVERY_INSTALL_USER" "$DISCOVERY_INSTALL_USER_PASSWORD"
+    fi
+  fi
 
   # O instalador (e os libs que ele carrega) precisa ser legivel pelo usuario.
   if ! sudo -u "$DISCOVERY_INSTALL_USER" test -r "$SCRIPT_PATH"; then
@@ -241,25 +317,32 @@ bootstrap_root_execution() {
 
   local old_umask; old_umask="$(umask)"
   umask 077
-  local askpass_file env_export_file temp_config_file=""
-  askpass_file="$(mktemp /tmp/discovery-install-sudo-askpass.XXXXXX)"
+  local askpass_file="" env_export_file="" temp_config_file="" temp_sudoers_file=""
   env_export_file="$(mktemp /tmp/discovery-install-bootstrap-env.XXXXXX)"
   umask "$old_umask"
 
   cleanup_root_bootstrap_files() {
-    rm -f "${askpass_file:-}" "${env_export_file:-}" "${temp_config_file:-}" 2>/dev/null || true
+    rm -f "${askpass_file:-}" "${env_export_file:-}" "${temp_config_file:-}" "${temp_sudoers_file:-}" 2>/dev/null || true
   }
   trap cleanup_root_bootstrap_files EXIT INT TERM
 
-  # Embute a senha no script askpass 0700 (nunca exposta em /proc/*/cmdline)
-  # usando escape POSIX-safe em aspas simples (compativel com dash /bin/sh).
-  local pw_escaped="${DISCOVERY_INSTALL_USER_PASSWORD//\'/\'\\\'\'}"
-  {
-    printf '#!/usr/bin/env sh\n'
-    printf "printf '%%s\\n' '%s'\n" "$pw_escaped"
-  } > "$askpass_file"
-  chown "$DISCOVERY_INSTALL_USER:$DISCOVERY_INSTALL_USER" "$askpass_file"
-  chmod 700 "$askpass_file"
+  if [[ "$reuse_existing_without_password" -eq 1 && -d /etc/sudoers.d ]]; then
+    temp_sudoers_file="/etc/sudoers.d/99-discovery-installer-tmp"
+    _setup_temp_sudoers_dropin "$DISCOVERY_INSTALL_USER" "$temp_sudoers_file"
+  else
+    umask 077
+    askpass_file="$(mktemp /tmp/discovery-install-sudo-askpass.XXXXXX)"
+    umask "$old_umask"
+    # Embute a senha no script askpass 0700 (nunca exposta em /proc/*/cmdline)
+    # usando escape POSIX-safe em aspas simples (compativel com dash /bin/sh).
+    local pw_escaped="${DISCOVERY_INSTALL_USER_PASSWORD//\'/\'\\\'\'}"
+    {
+      printf '#!/usr/bin/env sh\n'
+      printf "printf '%%s\\n' '%s'\n" "$pw_escaped"
+    } > "$askpass_file"
+    chown "$DISCOVERY_INSTALL_USER:$DISCOVERY_INSTALL_USER" "$askpass_file"
+    chmod 700 "$askpass_file"
+  fi
 
   write_root_bootstrap_env_file "$env_export_file"
   chown "$DISCOVERY_INSTALL_USER:$DISCOVERY_INSTALL_USER" "$env_export_file"
@@ -288,9 +371,11 @@ bootstrap_root_execution() {
     DISCOVERY_INSTALL_USER="$DISCOVERY_INSTALL_USER"
     DISCOVERY_INSTALL_USER_PASSWORD_AUTO="${DISCOVERY_INSTALL_USER_PASSWORD_AUTO:-0}"
     DISCOVERY_BOOTSTRAP_ENV_FILE="$env_export_file"
-    SUDO_ASKPASS="$askpass_file"
-    bash "$SCRIPT_PATH" "${child_args[@]}"
   )
+  if [[ -n "$askpass_file" ]]; then
+    child_cmd+=(SUDO_ASKPASS="$askpass_file")
+  fi
+  child_cmd+=(bash "$SCRIPT_PATH" "${child_args[@]}")
 
   log "Reexecutando instalador como '$DISCOVERY_INSTALL_USER'."
   cd /tmp 2>/dev/null || true

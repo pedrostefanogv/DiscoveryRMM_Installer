@@ -14,16 +14,71 @@ BS_DIM=""
 BS_RED=""
 BS_GREEN=""
 BS_YELLOW=""
+BS_BLUE=""
+BS_MAGENTA=""
 BS_CYAN=""
+BS_COLOR_MODE="none"
+
+_bootstrap_detect_color_mode() {
+  local override="${DISCOVERY_COLOR_MODE:-auto}"
+  override="$(printf '%s' "$override" | tr '[:upper:]' '[:lower:]')"
+  case "$override" in
+    none|off|0) printf 'none'; return 0 ;;
+    16|ansi)    printf '16'; return 0 ;;
+    256)        printf '256'; return 0 ;;
+    truecolor|24bit|tc) printf 'truecolor'; return 0 ;;
+  esac
+  if [[ ! -t 2 || -n "${NO_COLOR:-}" || "${TERM:-dumb}" == "dumb" ]]; then
+    printf 'none'
+    return 0
+  fi
+  local ct
+  ct="$(printf '%s' "${COLORTERM:-}" | tr '[:upper:]' '[:lower:]')"
+  if [[ ( "$ct" == "truecolor" || "$ct" == "24bit" ) && "${TERM:-}" != "linux" ]]; then
+    printf 'truecolor'
+    return 0
+  fi
+  if [[ "${TERM:-}" == *256color* ]]; then
+    printf '256'
+    return 0
+  fi
+  if command -v tput >/dev/null 2>&1; then
+    local ncolors
+    ncolors="$(tput colors 2>/dev/null || echo 0)"
+    if [[ "$ncolors" =~ ^[0-9]+$ ]] && (( ncolors >= 256 )); then
+      printf '256'
+      return 0
+    fi
+  fi
+  printf '16'
+}
+
+_bootstrap_is_utf8() {
+  [[ "${LC_ALL:-${LANG:-}}" =~ [Uu][Tt][Ff]-?8 ]]
+}
+
+_bootstrap_term_cols() {
+  local cols=""
+  if command -v tput >/dev/null 2>&1; then
+    cols="$(tput cols 2>/dev/null || true)"
+  fi
+  if [[ ! "$cols" =~ ^[0-9]+$ ]] || (( cols <= 0 )); then
+    cols="${COLUMNS:-80}"
+  fi
+  printf '%s' "$cols"
+}
 
 init_bootstrap_ui_colors() {
-  if [[ -t 2 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
+  BS_COLOR_MODE="$(_bootstrap_detect_color_mode)"
+  if [[ "$BS_COLOR_MODE" != "none" ]]; then
     BS_RESET=$'\033[0m'
     BS_BOLD=$'\033[1m'
     BS_DIM=$'\033[2m'
     BS_RED=$'\033[31m'
     BS_GREEN=$'\033[32m'
     BS_YELLOW=$'\033[33m'
+    BS_BLUE=$'\033[34m'
+    BS_MAGENTA=$'\033[35m'
     BS_CYAN=$'\033[36m'
   else
     BS_RESET=""
@@ -32,6 +87,8 @@ init_bootstrap_ui_colors() {
     BS_RED=""
     BS_GREEN=""
     BS_YELLOW=""
+    BS_BLUE=""
+    BS_MAGENTA=""
     BS_CYAN=""
   fi
 }
@@ -216,14 +273,22 @@ exec_installer() {
   # ANTES da deteccao de runtime (com set -u, referenciar var unset aborta).
   # Nao usa `exec` mesmo em --non-interactive para que o trap cleanup_bootstrap_workdir
   # sempre limpe /tmp/discovery-bootstrap.* ao finalizar.
+  local -a env_vars=(
+    "DISCOVERY_FROM_BOOTSTRAP=1"
+    "DISCOVERY_DOTNET_RUNTIME=${DISCOVERY_DOTNET_RUNTIME:-}"
+    "DISCOVERY_INSTALLER_REF=$INSTALLER_REF"
+    "DISCOVERY_RETURN_TO_MENU=${BOOTSTRAP_RETURN_TO_MENU:-0}"
+  )
+  # Passa DISCOVERY_GIT_BRANCH/DISCOVERY_RELEASE_CHANNEL apenas quando explicitos
+  # (--branch/env) ou no modo full (apos escolha interativa), para nao
+  # sobrescrever silenciosamente a branch gravada em discovery.env no update.
+  if [[ "${INITIAL_BRANCH_EXPLICIT:-0}" -eq 1 || "${BOOTSTRAP_INSTALL_MODE:-}" == "full" ]]; then
+    env_vars+=("DISCOVERY_GIT_BRANCH=$APP_BRANCH")
+    env_vars+=("DISCOVERY_RELEASE_CHANNEL=$APP_BRANCH")
+  fi
+
   local rc=0
-  env \
-    DISCOVERY_FROM_BOOTSTRAP=1 \
-    DISCOVERY_DOTNET_RUNTIME="${DISCOVERY_DOTNET_RUNTIME:-}" \
-    DISCOVERY_GIT_BRANCH="$APP_BRANCH" \
-    DISCOVERY_RELEASE_CHANNEL="$APP_BRANCH" \
-    DISCOVERY_INSTALLER_REF="$INSTALLER_REF" \
-    bash "$installer_path" "$@" || rc=$?
+  env "${env_vars[@]}" bash "$installer_path" "$@" || rc=$?
   return "$rc"
 }
 
@@ -249,56 +314,278 @@ bootstrap_header() {
   printf '%s%s%s\n' "$BS_DIM" "$thin_line" "$BS_RESET" >&2
 }
 
-_bootstrap_svc_badge() {
+_bootstrap_is_installed() {
+  if [[ "$EUID" -eq 0 ]]; then
+    [[ -f /etc/discovery-api/discovery.env && -e /etc/systemd/system/discovery-api.service ]]
+    return $?
+  fi
+  sudo -n test -f /etc/discovery-api/discovery.env 2>/dev/null \
+    && sudo -n test -e /etc/systemd/system/discovery-api.service 2>/dev/null
+}
+
+_bootstrap_read_installed_branch() {
+  local env_file="/etc/discovery-api/discovery.env"
+  local detected=""
+  local can_read=0
+  if [[ "$EUID" -eq 0 && -f "$env_file" ]]; then
+    can_read=1
+  elif sudo -n test -f "$env_file" 2>/dev/null; then
+    can_read=1
+  fi
+  if [[ "$can_read" -eq 1 ]]; then
+    if [[ "$EUID" -eq 0 ]]; then
+      detected="$(awk -F= '/^DISCOVERY_GIT_BRANCH=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+      [[ -z "$detected" ]] && detected="$(awk -F= '/^DISCOVERY_RELEASE_CHANNEL=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+    else
+      detected="$(sudo -n awk -F= '/^DISCOVERY_GIT_BRANCH=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+      [[ -z "$detected" ]] && detected="$(sudo -n awk -F= '/^DISCOVERY_RELEASE_CHANNEL=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+    fi
+    detected="$(printf '%s' "$detected" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  fi
+  if [[ -z "$detected" ]]; then
+    local api_source="/opt/discovery-api/source"
+    if [[ "$EUID" -eq 0 && -d "$api_source/.git" ]]; then
+      detected="$(git -C "$api_source" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    elif sudo -n -u discovery-api test -d "$api_source/.git" 2>/dev/null; then
+      detected="$(sudo -n -u discovery-api git -C "$api_source" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    fi
+    [[ "$detected" == "HEAD" ]] && detected=""
+  fi
+  printf '%s' "$detected"
+}
+
+_bootstrap_compact_bar() {
+  local pct="${1:-0}"
+  local width="${2:-8}"
+  [[ "$pct" =~ ^[0-9]+$ ]] || pct=0
+  (( pct > 100 )) && pct=100
+  local filled=$(( (pct * width + 50) / 100 ))
+  (( filled > width )) && filled=$width
+  local empty=$(( width - filled ))
+  local fill_ch="#" empty_ch="-" bar_color="$BS_GREEN"
+  if _bootstrap_is_utf8; then
+    fill_ch="█"
+    empty_ch="░"
+  fi
+  if (( pct >= 85 )); then
+    bar_color="$BS_RED"
+  elif (( pct >= 70 )); then
+    bar_color="$BS_YELLOW"
+  fi
+  local f_str="" e_str="" i
+  for (( i = 0; i < filled; i++ )); do f_str+="$fill_ch"; done
+  for (( i = 0; i < empty; i++ )); do e_str+="$empty_ch"; done
+  printf '%s[%s%s%s%s%s]%s' "$BS_DIM" "$BS_RESET" "${bar_color}${f_str}${BS_RESET}" "${BS_DIM}${e_str}" "$BS_RESET" "$BS_DIM" "$BS_RESET"
+}
+
+_bootstrap_logo_lines() {
+  local c_or="" c_co="" c_pk="" c_mg="" c_cy="" c_bl="" c_vi="" rst=""
+  case "${BS_COLOR_MODE:-none}" in
+    truecolor)
+      c_or=$'\033[38;2;255;160;26m'
+      c_co=$'\033[38;2;255;98;106m'
+      c_pk=$'\033[38;2;255;46;147m'
+      c_mg=$'\033[38;2;225;29;116m'
+      c_cy=$'\033[38;2;0;229;255m'
+      c_bl=$'\033[38;2;43;155;255m'
+      c_vi=$'\033[38;2;139;47;201m'
+      rst="$BS_RESET"
+      ;;
+    256)
+      c_or=$'\033[38;5;214m'
+      c_co=$'\033[38;5;204m'
+      c_pk=$'\033[38;5;198m'
+      c_mg=$'\033[38;5;162m'
+      c_cy=$'\033[38;5;51m'
+      c_bl=$'\033[38;5;39m'
+      c_vi=$'\033[38;5;98m'
+      rst="$BS_RESET"
+      ;;
+    16)
+      c_or="$BS_YELLOW"
+      c_co="$BS_RED"
+      c_pk="$BS_MAGENTA"
+      c_mg="$BS_MAGENTA"
+      c_cy="$BS_CYAN"
+      c_bl="$BS_BLUE"
+      c_vi="$BS_MAGENTA"
+      rst="$BS_RESET"
+      ;;
+  esac
+
+  if _bootstrap_is_utf8; then
+    BS_LOGO_LINES=(
+      " ${c_or}████████████▄${rst}  "
+      "  ${c_or}▀▀▀${rst}     ${c_co}▀████${rst} "
+      "    ${c_cy}▄███${rst}    ${c_co}████${rst}"
+      "   ${c_cy}█████${rst}    ${c_pk}████${rst}"
+      "  ${c_cy}██████${rst}    ${c_pk}████${rst}"
+      "  ${c_cy}██████${rst}    ${c_mg}████${rst}"
+      "  ${c_bl}██████${rst}    ${c_mg}████${rst}"
+      "  ${c_vi}▀█████${rst}   ${c_mg}▄████${rst}"
+      "  ${c_mg}▄████████████▀${rst}"
+      "   ${c_pk}▀▀▀▀▀▀▀▀▀▀▀${rst}  "
+    )
+  else
+    BS_LOGO_LINES=(
+      " ${c_or}############+${rst}  "
+      "  ${c_or}'''${rst}     ${c_co}+####${rst} "
+      "    ${c_cy}+###${rst}    ${c_co}####${rst}"
+      "   ${c_cy}#####${rst}    ${c_pk}####${rst}"
+      "  ${c_cy}######${rst}    ${c_pk}####${rst}"
+      "  ${c_cy}######${rst}    ${c_mg}####${rst}"
+      "  ${c_bl}######${rst}    ${c_mg}####${rst}"
+      "  ${c_vi}+#####${rst}   ${c_mg}+####${rst}"
+      "  ${c_mg}+############+${rst}"
+      "   ${c_pk}+++++++++++${rst}  "
+    )
+  fi
+}
+
+_bootstrap_svc_state_badge() {
   local svc="$1"
-  local state="unknown"
-  state="$(systemctl is-active "$svc" 2>/dev/null || true)"
+  local state="${2:-unknown}"
+  local dot_on="*" dot_mid="~" dot_off="o"
+  if _bootstrap_is_utf8; then
+    dot_on="●"; dot_mid="◐"; dot_off="○"
+  fi
+  local label="$svc"
+  case "$svc" in
+    discovery-api) label="api" ;;
+    nats-server)   label="nats" ;;
+    postgresql)    label="pg" ;;
+    redis-server)  label="redis" ;;
+  esac
   case "$state" in
-    active) printf '%s●%s %s' "$BS_GREEN" "$BS_RESET" "$svc" ;;
-    activating|reloading) printf '%s◐%s %s' "$BS_YELLOW" "$BS_RESET" "$svc" ;;
-    *) printf '%s○%s %s' "$BS_RED" "$BS_RESET" "$svc" ;;
+    active) printf '%s%s%s %s' "$BS_GREEN" "$dot_on" "$BS_RESET" "$label" ;;
+    activating|reloading) printf '%s%s%s %s' "$BS_YELLOW" "$dot_mid" "$BS_RESET" "$label" ;;
+    *) printf '%s%s%s %s' "$BS_RED" "$dot_off" "$BS_RESET" "$label" ;;
   esac
 }
 
 bootstrap_render_status_panel() {
-  local env_file="/etc/discovery-api/discovery.env"
-  local branch="" storage_mode=""
-  if run_privileged test -f "$env_file" 2>/dev/null; then
-    while IFS='=' read -r k v; do
-      case "$k" in
-        DISCOVERY_GIT_BRANCH) branch="$v" ;;
-        DISCOVERY_OBJECT_STORAGE_MODE) storage_mode="$v" ;;
-      esac
-    done < <(run_privileged awk '
-      /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-      {
-        sub(/\r$/, "")
-        eq = index($0, "=")
-        if (eq <= 1) next
-        k = substr($0, 1, eq - 1)
-        if (k == "DISCOVERY_GIT_BRANCH" || k == "DISCOVERY_OBJECT_STORAGE_MODE") {
-          print k "=" substr($0, eq + 1)
-        }
-      }
-    ' "$env_file" 2>/dev/null || true)
+  local installed="${1:-0}"
+  local host_name os_pretty kernel_rel arch_name uptime_str cores load_str ip_addr
+  host_name="$(hostname -s 2>/dev/null || uname -n 2>/dev/null || echo servidor)"
+  os_pretty="Linux"
+  [[ -f /etc/os-release ]] && os_pretty="$(awk -F= '/^PRETTY_NAME=/{gsub(/^"|"$/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || echo Linux)"
+  kernel_rel="$(uname -r 2>/dev/null || echo n/d)"
+  arch_name="$(detect_system_architecture)"
+  local secs_raw=""
+  secs_raw="$(awk '{print int($1)}' /proc/uptime 2>/dev/null || true)"
+  uptime_str="n/d"
+  if [[ "$secs_raw" =~ ^[0-9]+$ ]]; then
+    local d=$(( secs_raw / 86400 )) h=$(( (secs_raw % 86400) / 3600 )) m=$(( (secs_raw % 3600) / 60 ))
+    if (( d > 0 )); then uptime_str="${d}d ${h}h ${m}m"
+    elif (( h > 0 )); then uptime_str="${h}h ${m}m"
+    else uptime_str="${m}m"
+    fi
+  fi
+  cores="$(nproc 2>/dev/null || echo '?')"
+  load_str="$(awk '{print $1 ", " $2 ", " $3}' /proc/loadavg 2>/dev/null || echo n/d)"
+  ip_addr=""
+  command -v ip >/dev/null 2>&1 && ip_addr="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}' || true)"
+  [[ -z "$ip_addr" ]] && command -v hostname >/dev/null 2>&1 && ip_addr="$(hostname -I 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i !~ /^127\./) {print $i; exit}}' || true)"
+
+  local ram_line="n/d" ram_display="n/d"
+  if [[ -r /proc/meminfo ]]; then
+    ram_line="$(awk '
+      /^MemTotal:/ { t=$2 } /^MemAvailable:/ { a=$2 } /^MemFree:/ { f=$2 } /^Buffers:/ { b=$2 } /^Cached:/ { c=$2 }
+      END { if (t<=0) exit; if (a<=0) a=f+b+c; u=t-a; printf "%.1fG/%.1fG %d", u/1048576, t/1048576, int((u*100)/t+0.5) }' /proc/meminfo 2>/dev/null || true)"
+    if [[ -n "$ram_line" ]]; then
+      ram_display="${ram_line% *} (${ram_line##* }%) $(_bootstrap_compact_bar "${ram_line##* }" 8)"
+    fi
   fi
 
-  local svc_line="" svc
-  for svc in discovery-api nginx nats-server postgresql redis-server; do
-    svc_line+="$(_bootstrap_svc_badge "$svc")  "
-  done
-  if [[ "$storage_mode" == "rustfs" ]] || systemctl list-unit-files rustfs.service --no-legend 2>/dev/null | grep -q .; then
-    svc_line+="$(_bootstrap_svc_badge "rustfs")  "
-  fi
-  if systemctl list-unit-files cloudflared.service --no-legend 2>/dev/null | grep -q .; then
-    svc_line+="$(_bootstrap_svc_badge "cloudflared")  "
+  local disk_target="/opt" disk_display="n/d" disk_raw=""
+  [[ -d "$disk_target" ]] || disk_target="/"
+  disk_raw="$(df -hP "$disk_target" 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5); print $3 "/" $2 "|" $4 "|" $5}' || true)"
+  if [[ -n "$disk_raw" ]]; then
+    local d_used d_free d_pct
+    IFS='|' read -r d_used d_free d_pct <<< "$disk_raw"
+    disk_display="${disk_target} ${d_used} (${d_free} livre) $(_bootstrap_compact_bar "$d_pct" 8)"
   fi
 
-  local disk_free="n/d"
-  [[ -d /opt ]] && disk_free="$(df -hP /opt 2>/dev/null | awk 'NR==2 {print $4 " livre (" $5 " usado)"}' || true)"
+  local thin="----------------------------------------"
+  _bootstrap_is_utf8 && thin="────────────────────────────────────────────────────────"
+  local -a info_lines=(
+    "${BS_BOLD}Discovery RMM${BS_RESET} ${BS_DIM}· Servidor${BS_RESET}"
+    "${BS_DIM}${thin}${BS_RESET}"
+    "${BS_CYAN}Host:${BS_RESET}     ${host_name} (${os_pretty} · ${arch_name:-n/d})"
+    "${BS_CYAN}Kernel:${BS_RESET}   ${kernel_rel}  ${BS_DIM}|${BS_RESET}  ${BS_CYAN}Uptime:${BS_RESET} ${uptime_str}"
+    "${BS_CYAN}CPU:${BS_RESET}      ${cores} vCPU  ${BS_DIM}|${BS_RESET}  ${BS_CYAN}Load:${BS_RESET} ${load_str}"
+    "${BS_CYAN}RAM:${BS_RESET}      ${ram_display}"
+    "${BS_CYAN}Disco:${BS_RESET}    ${disk_display}"
+  )
 
-  printf '%s Status do servidor:%s %s\n' "$BS_BOLD" "$BS_RESET" "$svc_line" >&2
-  printf ' %sBranch:%s %s | %sDisco /opt:%s %s\n' "$BS_DIM" "$BS_RESET" "${branch:-n/d}" "$BS_DIM" "$BS_RESET" "${disk_free:-n/d}" >&2
+  if [[ "$installed" -eq 1 ]]; then
+    local branch api_commit="n/d" site_commit="n/d" svc_line="" cert_info="n/d"
+    branch="$(_bootstrap_read_installed_branch)"
+    if [[ "$EUID" -eq 0 && -d /opt/discovery-api/source/.git ]]; then
+      api_commit="$(git -C /opt/discovery-api/source rev-parse --short HEAD 2>/dev/null || echo n/d)"
+    elif sudo -n -u discovery-api test -d /opt/discovery-api/source/.git 2>/dev/null; then
+      api_commit="$(sudo -n -u discovery-api git -C /opt/discovery-api/source rev-parse --short HEAD 2>/dev/null || echo n/d)"
+    fi
+    if [[ "$EUID" -eq 0 && -d /opt/discovery-site/source/.git ]]; then
+      site_commit="$(git -C /opt/discovery-site/source rev-parse --short HEAD 2>/dev/null || echo n/d)"
+    elif sudo -n -u discovery-api test -d /opt/discovery-site/source/.git 2>/dev/null; then
+      site_commit="$(sudo -n -u discovery-api git -C /opt/discovery-site/source rev-parse --short HEAD 2>/dev/null || echo n/d)"
+    fi
+    local -a svcs=(discovery-api nginx nats-server postgresql redis-server)
+    local -a states=()
+    if command -v systemctl >/dev/null 2>&1; then
+      mapfile -t states < <(systemctl is-active "${svcs[@]}" cloudflared 2>/dev/null || true)
+    fi
+    local i
+    for (( i = 0; i < ${#svcs[@]}; i++ )); do
+      svc_line+="$(_bootstrap_svc_state_badge "${svcs[$i]}" "${states[$i]:-unknown}") "
+    done
+    local cf_state="${states[${#svcs[@]}]:-}"
+    if [[ "$cf_state" == "active" || "$cf_state" == "activating" || "$cf_state" == "reloading" ]]; then
+      svc_line+="$(_bootstrap_svc_state_badge "cloudflared" "$cf_state")"
+    fi
+    if command -v openssl >/dev/null 2>&1 && { [[ "$EUID" -eq 0 && -f /etc/discovery-api/certs/api-internal.crt ]] || sudo -n test -f /etc/discovery-api/certs/api-internal.crt 2>/dev/null; }; then
+      local end_date end_epoch now_epoch days_left
+      if [[ "$EUID" -eq 0 ]]; then
+        end_date="$(openssl x509 -in /etc/discovery-api/certs/api-internal.crt -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
+      else
+        end_date="$(sudo -n openssl x509 -in /etc/discovery-api/certs/api-internal.crt -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
+      fi
+      if [[ -n "$end_date" ]]; then
+        end_epoch="$(date -d "$end_date" +%s 2>/dev/null || true)"
+        now_epoch="$(date +%s)"
+        if [[ -n "$end_epoch" ]]; then
+          days_left=$(( (end_epoch - now_epoch) / 86400 ))
+          if (( days_left < 0 )); then cert_info="${BS_RED}EXP(${days_left}d)${BS_RESET}"
+          elif (( days_left < 30 )); then cert_info="${BS_YELLOW}${days_left}d${BS_RESET}"
+          else cert_info="${BS_GREEN}${days_left}d${BS_RESET}"
+          fi
+        fi
+      fi
+    fi
+    info_lines+=("${BS_CYAN}IP:${BS_RESET}       ${ip_addr:-n/d}  ${BS_DIM}|${BS_RESET}  ${BS_CYAN}Branch:${BS_RESET} ${branch:-n/d} ${BS_DIM}[travada]${BS_RESET}")
+    info_lines+=("${BS_CYAN}Versoes:${BS_RESET}  API ${api_commit} · Site ${site_commit} · TLS ${cert_info}")
+    info_lines+=("${BS_CYAN}Servicos:${BS_RESET} ${svc_line}")
+  else
+    info_lines+=("${BS_CYAN}IP:${BS_RESET}       ${ip_addr:-n/d}  ${BS_DIM}|${BS_RESET}  ${BS_YELLOW}Nao instalado ainda${BS_RESET}")
+  fi
+
+  local cols
+  cols="$(_bootstrap_term_cols)"
+  if (( cols >= 80 )); then
+    _bootstrap_logo_lines
+    local max_lines="${#BS_LOGO_LINES[@]}"
+    (( ${#info_lines[@]} > max_lines )) && max_lines="${#info_lines[@]}"
+    local idx
+    for (( idx = 0; idx < max_lines; idx++ )); do
+      printf ' %s  %s\n' "${BS_LOGO_LINES[$idx]:-                }" "${info_lines[$idx]:-}" >&2
+    done
+  else
+    local line
+    for line in "${info_lines[@]}"; do
+      printf ' %s\n' "$line" >&2
+    done
+  fi
   bootstrap_divider
 }
 
@@ -420,20 +707,24 @@ choose_branch_interactive() {
 
 choose_operation_mode_interactive() {
   local installed=0
-  if run_privileged test -f /etc/discovery-api/discovery.env 2>/dev/null \
-     && run_privileged test -e /etc/systemd/system/discovery-api.service 2>/dev/null; then
+  if _bootstrap_is_installed; then
     installed=1
   fi
+  local locked_branch=""
+  [[ "$installed" -eq 1 ]] && locked_branch="$(_bootstrap_read_installed_branch)"
 
   local default_option="1"
   [[ "$installed" -eq 1 ]] && default_option="3"
 
   local menu_notice=""
   while true; do
-    bootstrap_header "Modo de Operacao" "1/2"
-    if [[ "$installed" -eq 1 ]]; then
-      bootstrap_render_status_panel
+    bootstrap_clear_screen
+    local heavy_line="========================================"
+    if [[ -t 2 ]] && _bootstrap_is_utf8; then
+      heavy_line="══════════════════════════════════════════════════════════════════════════════"
     fi
+    printf '%s%s%s\n' "$BS_CYAN" "$heavy_line" "$BS_RESET" >&2
+    bootstrap_render_status_panel "$installed"
     echo "Escolha o que sera executado neste momento:" >&2
     if [[ "$installed" -eq 1 ]]; then
       printf '  %s1)%s Instalacao completa (API + portal web + Postgres + NATS + servicos) %s[ja instalado]%s\n' "$BS_BOLD" "$BS_RESET" "$BS_YELLOW" "$BS_RESET" >&2
@@ -441,9 +732,14 @@ choose_operation_mode_interactive() {
       printf '  %s1)%s Instalacao completa (API + portal web + Postgres + NATS + servicos)\n' "$BS_BOLD" "$BS_RESET" >&2
     fi
     printf '  %s2)%s Atualizar somente configuracao do NATS (inclui issuer/auth_callout)\n' "$BS_BOLD" "$BS_RESET" >&2
-    printf '  %s3)%s Atualizar instalacao existente (repositorios + rebuild API/portal + restart servicos)\n' "$BS_BOLD" "$BS_RESET" >&2
+    if [[ -n "$locked_branch" ]]; then
+      printf '  %s3)%s Atualizar instalacao existente (branch gravada: %s%s%s)\n' "$BS_BOLD" "$BS_RESET" "$BS_CYAN" "$locked_branch" "$BS_RESET" >&2
+    else
+      printf '  %s3)%s Atualizar instalacao existente (repositorios + rebuild API/portal + restart servicos)\n' "$BS_BOLD" "$BS_RESET" >&2
+    fi
     printf '  %s4)%s Ver dados do servidor (instalacao atual, usuario, chaves e certificados)\n' "$BS_BOLD" "$BS_RESET" >&2
     printf '  %s5)%s Manutencao avancada (admin, MFA, TLS, limpeza, storage, Turnstile)\n' "$BS_BOLD" "$BS_RESET" >&2
+    printf '  %s0)%s Sair\n' "$BS_DIM" "$BS_RESET" >&2
     bootstrap_divider
     if [[ -n "$menu_notice" ]]; then
       printf '%s%s%s\n' "$BS_YELLOW" "$menu_notice" "$BS_RESET" >&2
@@ -501,8 +797,11 @@ choose_operation_mode_interactive() {
         printf 'maintenance'
         return
         ;;
+      0|sair|exit|quit)
+        exit 0
+        ;;
       *)
-        menu_notice="Opcao invalida: '$selected_option'. Use 1-5."
+        menu_notice="Opcao invalida: '$selected_option'. Use 1-5 ou 0 para sair."
         ;;
     esac
   done
@@ -620,6 +919,10 @@ while true; do
   INSTALLER_ARGS=("${BASE_INSTALLER_ARGS[@]}")
   BOOTSTRAP_WORKDIR="$INITIAL_BOOTSTRAP_WORKDIR"
   BOOTSTRAP_WORKDIR_CREATED=0
+  BOOTSTRAP_RETURN_TO_MENU=0
+  if [[ "$INITIAL_MODE_EXPLICIT" -eq 0 && "$non_interactive" -eq 0 ]]; then
+    BOOTSTRAP_RETURN_TO_MENU=1
+  fi
 
   if [[ "$non_interactive" -eq 0 ]]; then
     while true; do
@@ -628,6 +931,21 @@ while true; do
       fi
       if is_maintenance_mode "$BOOTSTRAP_INSTALL_MODE"; then
         break
+      fi
+      # Uma vez instalado, update/nats travam na branch gravada em discovery.env
+      # (sem perguntar ao operador). Override apenas via --branch ou env var.
+      if [[ "$BOOTSTRAP_INSTALL_MODE" == "update" || "$BOOTSTRAP_INSTALL_MODE" == "nats" ]]; then
+        installed_branch_locked="$(_bootstrap_read_installed_branch)"
+        if [[ "$INITIAL_BRANCH_EXPLICIT" -eq 1 ]]; then
+          if [[ -n "$installed_branch_locked" && "$APP_BRANCH" != "$installed_branch_locked" ]]; then
+            warn "Override explicito de branch: '${APP_BRANCH}' (instalada em discovery.env: '${installed_branch_locked}')."
+          fi
+          break
+        fi
+        if [[ -n "$installed_branch_locked" ]]; then
+          APP_BRANCH="$installed_branch_locked"
+          break
+        fi
       fi
       if [[ "$INITIAL_BRANCH_EXPLICIT" -eq 1 ]]; then
         break

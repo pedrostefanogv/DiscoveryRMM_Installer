@@ -10,7 +10,7 @@ apt_update_once() {
   if [[ "$force" -eq 0 && "${DISCOVERY_APT_UPDATED:-0}" -eq 1 ]]; then
     return 0
   fi
-  if sudo env DEBIAN_FRONTEND=noninteractive apt-get update -y; then
+  if sudo env DEBIAN_FRONTEND=noninteractive apt-get update -y -o DPkg::Lock::Timeout=60; then
     DISCOVERY_APT_UPDATED=1
     return 0
   fi
@@ -27,6 +27,12 @@ resolve_apply_system_updates_value() {
   local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
   local value="${DISCOVERY_APPLY_SYSTEM_UPDATES:-}"
   local default_value="1"
+  if [[ -z "$value" && "${LOG_CONTEXT:-install}" == "update" ]]; then
+    # No modo update, upgrades de SO sao opt-in (evita restart inesperado de
+    # postgres/nginx e janelas imprevisiveis durante deploy da aplicacao).
+    printf '0'
+    return 0
+  fi
   if [[ -z "$value" ]] && sudo test -f "$env_file" 2>/dev/null; then
     default_value="0"
     value="$(sudo awk -F= '/^DISCOVERY_APPLY_SYSTEM_UPDATES=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
@@ -67,7 +73,8 @@ apply_system_updates() {
   if ! apt_update_once; then
     warn "apt-get update falhou; seguindo com upgrade (pode falhar se os indices nao atualizarem)"
   fi
-  if ! sudo env DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+  if ! sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get upgrade -y \
+    -o DPkg::Lock::Timeout=60 \
     -o Dpkg::Options::="--force-confdef" \
     -o Dpkg::Options::="--force-confold"; then
     warn "apt-get upgrade falhou; seguindo com o update da aplicacao (nao-bloqueante)."
@@ -305,8 +312,8 @@ ensure_nodejs() {
 install_nodejs_from_nodesource() {
   curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | sudo gpg --yes --dearmor -o /usr/share/keyrings/nodesource.gpg
   echo "deb [signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" | sudo tee /etc/apt/sources.list.d/nodesource.list >/dev/null
-  sudo apt-get update -y
-  sudo apt-get install -y nodejs
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get update -y -o DPkg::Lock::Timeout=60
+  sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -o DPkg::Lock::Timeout=60 nodejs
 }
 
 # O pacote do Node 22 traz npm 10.x, bem atras do atual (12.x). Instala a

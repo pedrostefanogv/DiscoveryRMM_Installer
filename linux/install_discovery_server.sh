@@ -108,7 +108,7 @@ if [[ "${EUID}" -eq 0 && "${DISCOVERY_ROOT_BOOTSTRAPPED:-0}" != "1" ]]; then
 fi
 
 start_sudo_keepalive
-trap cleanup_sudo_keepalive EXIT
+trap cleanup_all EXIT INT TERM
 
 # â”€â”€ Full installation wizard â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
@@ -290,6 +290,17 @@ main() {
     initial_mode_fixed=1
   fi
 
+  # Permite retornar ao menu principal apos concluir update quando nao ha
+  # --mode fixo vindo da CLI (no bootstrap, o flag e passado quando o usuario
+  # escolheu a acao interativamente no menu).
+  if [[ -z "${DISCOVERY_RETURN_TO_MENU:-}" ]]; then
+    if [[ "$initial_mode_fixed" -eq 0 && "${NON_INTERACTIVE:-0}" -eq 0 ]]; then
+      export DISCOVERY_RETURN_TO_MENU=1
+    else
+      export DISCOVERY_RETURN_TO_MENU=0
+    fi
+  fi
+
   local mode_rc=0
   while true; do
     initialize_log_context_from_requested_mode
@@ -403,7 +414,7 @@ main() {
   setup_zerossl_renewal_timer
   setup_letsencrypt_renewal_timer
 
-  trap cleanup_on_exit EXIT
+  trap cleanup_all EXIT INT TERM
   setup_git_askpass
   clone_or_update_repo "$DISCOVERY_GIT_REPO" "$DISCOVERY_API_SOURCE"
   clone_or_update_repo "$DISCOVERY_AGENT_GIT_REPO" "$DISCOVERY_AGENT_SRC"

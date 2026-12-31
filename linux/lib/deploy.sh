@@ -874,7 +874,8 @@ Security__Turnstile__Enabled=$( [[ "${TURNSTILE_ENABLED:-0}" == "1" ]] && echo t
 Security__Turnstile__SiteKey=${TURNSTILE_SITE_KEY:-}
 Security__Turnstile__SecretKey=${TURNSTILE_SECRET_KEY:-}
 ${turnstile_hostname_lines}Security__Turnstile__ExpectedAction=login
-${reporting_pdf_chromium_line}EOF
+${reporting_pdf_chromium_line}
+EOF
 
   [[ -s "$tmp_env_file" ]] || fail "Arquivo discovery.env gerado vazio."
   sudo install -m 640 -o root -g discovery-api "$tmp_env_file" /etc/discovery-api/discovery.env

@@ -625,6 +625,7 @@ select_operation_mode() {
     printf '  %s3)%s Atualizar instalacao existente (repositorios + rebuild API/portal + restart servicos)\n' "$UI_BOLD" "$UI_RESET"
     printf '  %s4)%s Ver dados do servidor (instalacao atual, usuario, chaves e certificados)\n' "$UI_BOLD" "$UI_RESET"
     printf '  %s5)%s Manutencao avancada (admin, MFA, TLS, limpeza, storage, Turnstile)\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %s0)%s Sair\n' "$UI_DIM" "$UI_RESET"
     ui_divider
     if [[ -n "$menu_notice" ]]; then
       printf '%s%s%s\n' "$UI_YELLOW" "$menu_notice" "$UI_RESET"
@@ -674,6 +675,8 @@ select_operation_mode() {
         UPDATE_STACK_ONLY=0
         MAINTENANCE_MODE=1
         return ;;
+      0|sair|exit|quit)
+        exit 0 ;;
       *) menu_notice="Opcao invalida: '$selected_option'" ;;
     esac
   done
