@@ -609,11 +609,26 @@ refresh_sudo_credentials() {
   sudo -n true >/dev/null 2>&1 || fail "sudo sem credencial ativa. Execute: sudo -v"
 }
 
+# Em sessoes headless sem TTY (ex.: re-exec via SUDO_ASKPASS em builds >15min),
+# injeta -A automaticamente nas chamadas sudo que nao sejam -n/-A/-v para evitar
+# falha "a terminal is required" apos expirar o timestamp_type=ppid.
+_install_sudo_askpass_wrapper() {
+  if [[ "${EUID}" -ne 0 && -n "${SUDO_ASKPASS:-}" && ! -t 0 ]]; then
+    sudo() {
+      case "${1:-}" in
+        -n|-A|-v|-k|-K) command sudo "$@" ;;
+        *) command sudo -A "$@" ;;
+      esac
+    }
+  fi
+}
+
 start_sudo_keepalive() {
   if [[ "${EUID}" -eq 0 ]]; then
     return
   fi
 
+  _install_sudo_askpass_wrapper
   refresh_sudo_credentials
   (
     while true; do

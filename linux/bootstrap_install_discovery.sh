@@ -834,6 +834,23 @@ bootstrap_show_server_info_paginated() {
     fi
   )
 
+  # Adiciona status dos arquivos de chaves e certificados na aba de Seguranca/TLS.
+  local cert_item cert_lbl cert_path cert_st
+  for cert_item in \
+    "JWT public key|/etc/discovery-api/certs/jwt-public.pem" \
+    "JWT private key|/etc/discovery-api/certs/jwt-private.pem" \
+    "TLS cert|/etc/discovery-api/certs/api-internal.crt" \
+    "TLS key|/etc/discovery-api/certs/api-internal.key"; do
+    cert_lbl="${cert_item%%|*}"
+    cert_path="${cert_item#*|}"
+    if { [[ "$EUID" -eq 0 && -f "$cert_path" ]] || sudo -n test -f "$cert_path" 2>/dev/null; }; then
+      cert_st="$cert_path"
+    else
+      cert_st="${BS_DIM}ausente${BS_RESET}"
+    fi
+    p3+=("$(printf '  %s%-38s%s %s' "$BS_CYAN" "$cert_lbl" "$BS_RESET" "$cert_st")")
+  done
+
   local total_pages="${#page_titles[@]}"
   local page_idx=1
   while true; do
