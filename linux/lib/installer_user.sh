@@ -324,10 +324,13 @@ bootstrap_root_execution() {
   cleanup_root_bootstrap_files() {
     rm -f "${askpass_file:-}" "${env_export_file:-}" "${temp_config_file:-}" "${temp_sudoers_file:-}" 2>/dev/null || true
   }
-  trap cleanup_root_bootstrap_files EXIT INT TERM
+  trap cleanup_root_bootstrap_files EXIT INT TERM HUP
 
-  if [[ "$reuse_existing_without_password" -eq 1 && -d /etc/sudoers.d ]]; then
-    temp_sudoers_file="/etc/sudoers.d/99-discovery-installer-tmp"
+  if [[ "$reuse_existing_without_password" -eq 1 ]]; then
+    if [[ ! -d /etc/sudoers.d ]]; then
+      fail "Diretorio /etc/sudoers.d ausente; informe DISCOVERY_ROTATE_INSTALL_USER_PASSWORD=1 ou execute como '$DISCOVERY_INSTALL_USER'."
+    fi
+    temp_sudoers_file="/etc/sudoers.d/99-discovery-installer-tmp-$$"
     _setup_temp_sudoers_dropin "$DISCOVERY_INSTALL_USER" "$temp_sudoers_file"
   else
     umask 077

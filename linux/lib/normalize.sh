@@ -582,7 +582,7 @@ select_operation_mode() {
         UPDATE_STACK_ONLY=1
         MAINTENANCE_MODE=0
         return ;;
-      4) print_server_installation_data ;;
+      4|info|server|dados) print_server_installation_data ;;
       5|maintenance|advanced|manutencao)
         UPDATE_NATS_CONFIG_ONLY=0
         UPDATE_STACK_ONLY=0
@@ -606,17 +606,19 @@ print_server_installation_data() {
   internal_ip="$(detect_internal_ipv4)"
   if [[ -n "$internal_ip" ]]; then echo "- IP interno detectado: $internal_ip"; fi
 
-  echo; echo "[discovery.env] (valores sensiveis mascarados)"
+  echo; echo "[discovery.env] (sem comentarios; valores sensiveis mascarados)"
   if sudo test -f /etc/discovery-api/discovery.env; then
     sudo awk -F= '
+      /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
       {
+        sub(/\r$/, "")
         v = toupper($1)
-        if (NF > 1 && v ~ /PASSWORD|PASSWD|SEED|TOKEN|SECRET|EAB|HMAC|SIGNINGKEY|CONNECTIONSTRINGS|PRIVATEKEY|ACCESS_KEY|ACCESSKEY|PAT/) {
-          print $1 "=********"
+        if (NF > 1 && v ~ /PASSWORD|PASSWD|SEED|TOKEN|SECRET|EAB|HMAC|SIGNINGKEY|CONNECTIONSTRINGS|PRIVATEKEY|PRIVATE_KEY|ACCESS_KEY|ACCESSKEY|API_KEY|APIKEY|(^|_)PAT($|_)/) {
+          print "  " $1 "=********"
         } else {
-          print
+          print "  " $0
         }
-      }' /etc/discovery-api/discovery.env | sed 's/^/  /'
+      }' /etc/discovery-api/discovery.env
   else
     echo "  Arquivo /etc/discovery-api/discovery.env nao encontrado."
   fi

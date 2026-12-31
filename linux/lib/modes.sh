@@ -6,20 +6,18 @@
 load_update_defaults() {
   local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
   if sudo test -f "$env_file"; then
-    local env_branch env_clean env_refresh_infra env_keep_releases env_rebuild_timeout env_cgo
-    env_branch="$(sudo awk -F= '/^DISCOVERY_GIT_BRANCH=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
-    env_clean="$(sudo awk -F= '/^DISCOVERY_CLEAN_BUILD=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
-    env_refresh_infra="$(sudo awk -F= '/^DISCOVERY_REFRESH_INFRA_CONFIG=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
-    env_keep_releases="$(sudo awk -F= '/^DISCOVERY_KEEP_RELEASES=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
-    env_rebuild_timeout="$(sudo awk -F= '/^DISCOVERY_AGENT_REBUILD_TIMEOUT_SECONDS=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
-    env_cgo="$(sudo awk -F= '/^DISCOVERY_AGENT_CGO_ENABLED=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
-
-    if [[ -z "${DISCOVERY_GIT_BRANCH:-}" && -z "${DISCOVERY_RELEASE_CHANNEL:-}" && -n "$env_branch" ]]; then DISCOVERY_GIT_BRANCH="$env_branch"; fi
-    if [[ -z "${DISCOVERY_CLEAN_BUILD:-}" && -n "$env_clean" ]]; then DISCOVERY_CLEAN_BUILD="$env_clean"; fi
-    if [[ -z "${DISCOVERY_REFRESH_INFRA_CONFIG:-}" && -n "$env_refresh_infra" ]]; then DISCOVERY_REFRESH_INFRA_CONFIG="$env_refresh_infra"; fi
-    if [[ -z "${DISCOVERY_KEEP_RELEASES:-}" && -n "$env_keep_releases" ]]; then DISCOVERY_KEEP_RELEASES="$env_keep_releases"; fi
-    if [[ -z "${DISCOVERY_AGENT_REBUILD_TIMEOUT_SECONDS:-}" && -n "$env_rebuild_timeout" ]]; then DISCOVERY_AGENT_REBUILD_TIMEOUT_SECONDS="$env_rebuild_timeout"; fi
-    if [[ -z "${DISCOVERY_AGENT_CGO_ENABLED:-}" && -n "$env_cgo" ]]; then DISCOVERY_AGENT_CGO_ENABLED="$env_cgo"; fi
+    # Carrega todas as chaves em uma unica chamada sudo awk (load_env_keys_if_unset).
+    local saved_branch="${DISCOVERY_GIT_BRANCH:-}"
+    if [[ -z "$saved_branch" && -n "${DISCOVERY_RELEASE_CHANNEL:-}" ]]; then
+      DISCOVERY_GIT_BRANCH="$DISCOVERY_RELEASE_CHANNEL"
+    fi
+    load_env_keys_if_unset "$env_file" \
+      DISCOVERY_GIT_BRANCH \
+      DISCOVERY_CLEAN_BUILD \
+      DISCOVERY_REFRESH_INFRA_CONFIG \
+      DISCOVERY_KEEP_RELEASES \
+      DISCOVERY_AGENT_REBUILD_TIMEOUT_SECONDS \
+      DISCOVERY_AGENT_CGO_ENABLED
   fi
 
   DISCOVERY_GIT_REPO="${DISCOVERY_GIT_REPO:-https://github.com/pedrostefanogv/DiscoveryRMM_API}"
@@ -557,24 +555,11 @@ UPDATE_STAGE_RESULTS=()   # entries: "id|label|status|duration_s"
 UPDATE_STAGE_INDEX=0
 UPDATE_STAGE_TOTAL=0
 
+# Executa a etapa no shell atual (nunca via pipe/subshell) para preservar
+# variaveis globais (load_update_defaults, DISCOVERY_APT_UPDATED, GIT_ASKPASS),
+# traps globais e prompts interativos; o DECSTBM ja confina a saida no viewport
+# e log()/warn()/fail() gravam sincronamente em DISCOVERY_INSTALLER_LOG_FILE.
 _run_update_stage_command() {
-  if [[ -n "${DISCOVERY_INSTALLER_LOG_FILE:-}" && "${TUI_VIEWPORT_ACTIVE:-0}" -eq 1 ]]; then
-    # Envia saida completa para o arquivo de log e mostra linhas compactas
-    # na regiao rolavel do viewport sem quebrar o cabecalho fixo.
-    local pipefail_was_on=0
-    if [[ -o pipefail ]]; then pipefail_was_on=1; fi
-    set +o pipefail
-    local rc=0
-    "$@" 2>&1 | while IFS= read -r _line || [[ -n "$_line" ]]; do
-      _write_installer_log_line "$_line"
-      local _clean
-      _clean="$(printf '%s' "$_line" | _strip_ansi)"
-      [[ -n "$_clean" ]] && printf '%s\n' "$_clean"
-    done
-    rc="${PIPESTATUS[0]}"
-    if [[ "$pipefail_was_on" -eq 1 ]]; then set -o pipefail; fi
-    return "$rc"
-  fi
   "$@"
 }
 
@@ -903,12 +888,14 @@ run_recover_admin_maintenance() {
     sudo chown discovery-api:discovery-api "$pw_file"
     sudo chmod 600 "$pw_file"
   fi
+  DISCOVERY_RECOVER_PW_FILE="$pw_file"
   cleanup_recover_pw() {
-    if [[ -n "${pw_file:-}" ]]; then
-      sudo rm -f "$pw_file" 2>/dev/null || rm -f "$pw_file" 2>/dev/null || true
+    if [[ -n "${DISCOVERY_RECOVER_PW_FILE:-}" ]]; then
+      sudo rm -f "$DISCOVERY_RECOVER_PW_FILE" 2>/dev/null || rm -f "$DISCOVERY_RECOVER_PW_FILE" 2>/dev/null || true
+      DISCOVERY_RECOVER_PW_FILE=""
     fi
   }
-  trap cleanup_recover_pw RETURN INT TERM
+  trap cleanup_recover_pw RETURN
 
   local output rc=0
   output="$(sudo -u discovery-api env \
@@ -947,7 +934,7 @@ run_recover_admin_maintenance() {
     ' 2>&1)" || rc=$?
 
   cleanup_recover_pw
-  trap - RETURN INT TERM
+  trap - RETURN
   if (( rc != 0 )); then
     warn "recover-admin falhou com codigo ${rc}:"
     printf '%s\n' "$output" >&2
@@ -1898,7 +1885,9 @@ configure_turnstile_settings() {
       s|sim|y|yes|1)
         DISCOVERY_SITE_BASE="${DISCOVERY_SITE_BASE:-/opt/discovery-site}"
         DISCOVERY_SITE_SOURCE="${DISCOVERY_SITE_SOURCE:-${DISCOVERY_SITE_BASE}/source}"
+        DISCOVERY_SITE_RELEASES="${DISCOVERY_SITE_RELEASES:-${DISCOVERY_SITE_BASE}/releases}"
         DISCOVERY_SITE_CURRENT="${DISCOVERY_SITE_CURRENT:-${DISCOVERY_SITE_BASE}/current}"
+        DISCOVERY_SITE_API_URL="${DISCOVERY_SITE_API_URL:-}"
         load_existing_tls_defaults
         load_existing_site_realtime_defaults
         normalize_site_realtime_settings

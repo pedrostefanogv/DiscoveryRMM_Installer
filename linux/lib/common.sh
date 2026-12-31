@@ -88,7 +88,7 @@ init_ui_colors
 DISCOVERY_INSTALLER_LOG_FILE=""
 
 _strip_ansi() {
-  sed $'s/\033\\[[0-9;]*[[:alpha:]]//g'
+  sed -E $'s/\033\\[[0-9;?=>]*[[:alpha:]]//g'
 }
 
 init_installer_log_file() {
@@ -100,14 +100,16 @@ init_installer_log_file() {
 
   if [[ "${EUID}" -eq 0 ]]; then
     if mkdir -p /var/log/discovery-installer 2>/dev/null; then
-      chmod 750 /var/log/discovery-installer 2>/dev/null || true
+      chmod 755 /var/log/discovery-installer 2>/dev/null || true
       candidate_dir="/var/log/discovery-installer"
     fi
   elif sudo -n mkdir -p /var/log/discovery-installer >/dev/null 2>&1; then
-    sudo -n chmod 750 /var/log/discovery-installer >/dev/null 2>&1 || true
-    if sudo -n touch "/var/log/discovery-installer/${file_name}" >/dev/null 2>&1; then
-      sudo -n chown "$(id -u):$(id -g)" "/var/log/discovery-installer/${file_name}" >/dev/null 2>&1 || true
-      sudo -n chmod 600 "/var/log/discovery-installer/${file_name}" >/dev/null 2>&1 || true
+    # 0755 permite travessia para o usuario instalador; cada arquivo .log nasce 0600.
+    sudo -n chmod 755 /var/log/discovery-installer >/dev/null 2>&1 || true
+    if sudo -n touch "/var/log/discovery-installer/${file_name}" >/dev/null 2>&1 \
+       && sudo -n chown "$(id -u):$(id -g)" "/var/log/discovery-installer/${file_name}" >/dev/null 2>&1 \
+       && sudo -n chmod 600 "/var/log/discovery-installer/${file_name}" >/dev/null 2>&1 \
+       && : >> "/var/log/discovery-installer/${file_name}" 2>/dev/null; then
       candidate_dir="/var/log/discovery-installer"
     fi
   fi
@@ -145,15 +147,20 @@ init_installer_log_file() {
     for f in "${old_logs[@]}"; do
       idx=$((idx + 1))
       (( idx <= 14 )) && continue
-      rm -f "$f" 2>/dev/null || true
+      rm -f "$f" 2>/dev/null || sudo -n rm -f "$f" 2>/dev/null || true
     done
   fi
 }
 
+# Escreve uma linha limpa no arquivo de log (sem fork de sed quando nao ha ESC).
 _write_installer_log_line() {
   local line="$1"
   [[ -n "${DISCOVERY_INSTALLER_LOG_FILE:-}" ]] || return 0
-  printf '%s\n' "$line" | _strip_ansi >> "$DISCOVERY_INSTALLER_LOG_FILE" 2>/dev/null || true
+  if [[ "$line" == *$'\033'* ]]; then
+    printf '%s\n' "$line" | _strip_ansi >> "$DISCOVERY_INSTALLER_LOG_FILE" 2>/dev/null || true
+  else
+    printf '%s\n' "$line" >> "$DISCOVERY_INSTALLER_LOG_FILE" 2>/dev/null || true
+  fi
 }
 
 # ── Fixed-header scrollable log viewport (pure Bash + DECSTBM) ─────────────
@@ -265,9 +272,12 @@ tui_viewport_render_header() {
   done
   printf '\033[2K%s%s%s\n' "$UI_CYAN" "$heavy" "$UI_RESET"
 
-  # Footer line at bottom row showing persistent log file path.
+  # Footer line at bottom row showing persistent log file path (truncated to avoid wrap).
   if [[ -n "${DISCOVERY_INSTALLER_LOG_FILE:-}" ]] && (( rows >= 12 )); then
-    printf '\033[%d;1H\033[2K%s Log:%s %s' "$rows" "$UI_DIM" "$UI_RESET" "$DISCOVERY_INSTALLER_LOG_FILE"
+    local footer_path="$DISCOVERY_INSTALLER_LOG_FILE"
+    local max_path=$(( cols - 8 ))
+    (( max_path > 10 && ${#footer_path} > max_path )) && footer_path="...${footer_path: -$((max_path - 3))}"
+    printf '\033[%d;1H\033[2K%s Log:%s %s' "$rows" "$UI_DIM" "$UI_RESET" "$footer_path"
   fi
   printf '\0338'
 }
@@ -287,9 +297,13 @@ tui_viewport_apply_region() {
 tui_viewport_on_resize() {
   [[ "${TUI_VIEWPORT_ACTIVE:-0}" -eq 1 ]] || return 0
   if ! tui_viewport_supported; then
+    tui_viewport_stop
     return 0
   fi
   tui_viewport_apply_region
+  # DECSTBM move o cursor para (1,1): reposiciona dentro da regiao rolavel
+  # ANTES do DECSC/DECRC de tui_viewport_render_header para nao sobrescrever o topo.
+  printf '\033[%d;1H' "$(( ${TUI_VIEWPORT_HEADER_ROWS:-4} + 1 ))"
   tui_viewport_render_header
 }
 
@@ -622,6 +636,10 @@ cleanup_sudo_keepalive() {
 
 cleanup_all() {
   tui_viewport_stop
+  if [[ -n "${DISCOVERY_RECOVER_PW_FILE:-}" ]]; then
+    sudo rm -f "$DISCOVERY_RECOVER_PW_FILE" 2>/dev/null || rm -f "$DISCOVERY_RECOVER_PW_FILE" 2>/dev/null || true
+    DISCOVERY_RECOVER_PW_FILE=""
+  fi
   if declare -F cleanup_git_askpass >/dev/null 2>&1; then
     cleanup_git_askpass
   fi
@@ -1147,7 +1165,7 @@ render_server_status_panel() {
   local installed=0
   is_discovery_installed && installed=1
 
-  local host_name os_pretty kernel_rel arch_name uptime_str cores load_str ip_addr
+  local host_name os_pretty kernel_rel arch_name uptime_str cores ip_addr
   host_name="$(hostname -s 2>/dev/null || uname -n 2>/dev/null || echo servidor)"
   os_pretty="Linux"
   if [[ -f /etc/os-release ]]; then
@@ -1157,7 +1175,6 @@ render_server_status_panel() {
   arch_name="$(detect_system_architecture)"
   uptime_str="$(_format_uptime_short)"
   cores="$(nproc 2>/dev/null || echo '?')"
-  load_str="$(awk '{print $1 ", " $2 ", " $3}' /proc/loadavg 2>/dev/null || echo n/d)"
   ip_addr="$(detect_internal_ipv4)"
 
   local ram_vals="n/d" ram_pct=0 ram_ok=0
@@ -1194,7 +1211,7 @@ render_server_status_panel() {
   [[ -d "$disk_target" ]] || disk_target="/"
   local disk_vals="n/d" disk_pct=0 disk_ok=0
   local disk_raw
-  disk_raw="$(df -hP "$disk_target" 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5); print $3 " / " $2 "|" $4 "|" $5}' || true)"
+  disk_raw="$(df -hP "$disk_target" 2>/dev/null | awk 'NR==2 {p=$(NF-1); gsub(/%/,"",p); print $(NF-3) " / " $(NF-4) "|" $(NF-2) "|" p}' || true)"
   if [[ -n "$disk_raw" ]]; then
     local d_used d_free
     IFS='|' read -r d_used d_free disk_pct <<< "$disk_raw"
@@ -1202,59 +1219,87 @@ render_server_status_panel() {
     disk_ok=1
   fi
 
-  local branch="n/d" tls_provider="n/d" turnstile="" storage_mode="" api_commit="n/d" site_commit="n/d" cert_info="n/d" svc_line=""
+  local branch="" turnstile="" api_commit="n/d" site_commit="n/d" cert_info="n/d" svc_line=""
   local turnstile_label="${UI_DIM}off${UI_RESET}"
 
   if [[ "$installed" -eq 1 ]]; then
     local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
-    if sudo -n test -f "$env_file" 2>/dev/null; then
+    local can_read_env=0
+    if [[ "${EUID}" -eq 0 && -f "$env_file" ]]; then
+      can_read_env=1
+    elif sudo -n test -f "$env_file" 2>/dev/null; then
+      can_read_env=1
+    fi
+    if [[ "$can_read_env" -eq 1 ]]; then
+      local release_channel=""
       while IFS='=' read -r k v; do
         case "$k" in
-          DISCOVERY_GIT_BRANCH) branch="$v" ;;
-          TLS_CERT_PROVIDER) tls_provider="$v" ;;
-          TURNSTILE_ENABLED) turnstile="$v" ;;
-          DISCOVERY_OBJECT_STORAGE_MODE) storage_mode="$v" ;;
+          DISCOVERY_GIT_BRANCH)      [[ -z "$branch" ]] && branch="$v" ;;
+          DISCOVERY_RELEASE_CHANNEL) [[ -z "$release_channel" ]] && release_channel="$v" ;;
+          TURNSTILE_ENABLED)         [[ -z "$turnstile" ]] && turnstile="$v" ;;
         esac
-      done < <(sudo -n awk '
-        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-        {
-          sub(/\r$/, "")
-          eq = index($0, "=")
-          if (eq <= 1) next
-          k = substr($0, 1, eq - 1)
-          if (k == "DISCOVERY_GIT_BRANCH" || k == "TLS_CERT_PROVIDER" || k == "TURNSTILE_ENABLED" || k == "DISCOVERY_OBJECT_STORAGE_MODE") {
-            print k "=" substr($0, eq + 1)
-          }
-        }
-      ' "$env_file" 2>/dev/null || true)
+      done < <(
+        if [[ "${EUID}" -eq 0 ]]; then
+          awk '
+            /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+            { sub(/\r$/, ""); eq = index($0, "="); if (eq <= 1) next; k = substr($0, 1, eq - 1)
+              if (k == "DISCOVERY_GIT_BRANCH" || k == "DISCOVERY_RELEASE_CHANNEL" || k == "TURNSTILE_ENABLED") print k "=" substr($0, eq + 1)
+            }' "$env_file" 2>/dev/null || true
+        else
+          sudo -n awk '
+            /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+            { sub(/\r$/, ""); eq = index($0, "="); if (eq <= 1) next; k = substr($0, 1, eq - 1)
+              if (k == "DISCOVERY_GIT_BRANCH" || k == "DISCOVERY_RELEASE_CHANNEL" || k == "TURNSTILE_ENABLED") print k "=" substr($0, eq + 1)
+            }' "$env_file" 2>/dev/null || true
+        fi
+      )
+      [[ -z "$branch" && -n "$release_channel" ]] && branch="$release_channel"
     fi
 
-    if sudo -n -u discovery-api test -d "${DISCOVERY_API_BASE:-/opt/discovery-api}/source/.git" 2>/dev/null; then
-      api_commit="$(sudo -n -u discovery-api git -C "${DISCOVERY_API_BASE:-/opt/discovery-api}/source" rev-parse --short HEAD 2>/dev/null || echo n/d)"
+    local api_src="${DISCOVERY_API_BASE:-/opt/discovery-api}/source"
+    local site_src="${DISCOVERY_SITE_BASE:-/opt/discovery-site}/source"
+    if [[ "${EUID}" -eq 0 && -d "$api_src/.git" ]]; then
+      api_commit="$(git -c safe.directory='*' -C "$api_src" rev-parse --short HEAD 2>/dev/null || echo n/d)"
+      if [[ -z "$branch" ]]; then
+        branch="$(git -c safe.directory='*' -C "$api_src" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+        [[ "$branch" == "HEAD" ]] && branch=""
+      fi
+    elif sudo -n -u discovery-api test -d "$api_src/.git" 2>/dev/null; then
+      api_commit="$(sudo -n -u discovery-api git -c safe.directory='*' -C "$api_src" rev-parse --short HEAD 2>/dev/null || echo n/d)"
+      if [[ -z "$branch" ]]; then
+        branch="$(sudo -n -u discovery-api git -c safe.directory='*' -C "$api_src" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+        [[ "$branch" == "HEAD" ]] && branch=""
+      fi
     fi
-    if sudo -n -u discovery-api test -d "${DISCOVERY_SITE_BASE:-/opt/discovery-site}/source/.git" 2>/dev/null; then
-      site_commit="$(sudo -n -u discovery-api git -C "${DISCOVERY_SITE_BASE:-/opt/discovery-site}/source" rev-parse --short HEAD 2>/dev/null || echo n/d)"
+    if [[ "${EUID}" -eq 0 && -d "$site_src/.git" ]]; then
+      site_commit="$(git -c safe.directory='*' -C "$site_src" rev-parse --short HEAD 2>/dev/null || echo n/d)"
+    elif sudo -n -u discovery-api test -d "$site_src/.git" 2>/dev/null; then
+      site_commit="$(sudo -n -u discovery-api git -c safe.directory='*' -C "$site_src" rev-parse --short HEAD 2>/dev/null || echo n/d)"
     fi
+    branch="${branch:-n/d}"
 
     # Batch systemctl is-active in a single fork for fast header rendering.
     local -a svcs=(discovery-api nginx nats-server postgresql redis-server)
     local -a states=()
+    if [[ -e /etc/systemd/system/cloudflared.service || -e /lib/systemd/system/cloudflared.service ]]; then
+      svcs+=(cloudflared)
+    fi
     if command -v systemctl >/dev/null 2>&1; then
-      mapfile -t states < <(systemctl is-active "${svcs[@]}" cloudflared 2>/dev/null || true)
+      mapfile -t states < <(systemctl is-active "${svcs[@]}" 2>/dev/null || true)
     fi
     local i
     for (( i = 0; i < ${#svcs[@]}; i++ )); do
-      svc_line+="$(_format_service_state_badge "${svcs[$i]}" "${states[$i]:-unknown}")  "
+      svc_line+="$(_format_service_state_badge "${svcs[$i]}" "${states[$i]:-unknown}") "
     done
-    local cf_state="${states[${#svcs[@]}]:-}"
-    if [[ "$cf_state" == "active" || "$cf_state" == "activating" || "$cf_state" == "reloading" ]]; then
-      svc_line+="$(_format_service_state_badge "cloudflared" "$cf_state")"
-    fi
 
     local cert_file="/etc/discovery-api/certs/api-internal.crt"
-    if sudo -n test -f "$cert_file" 2>/dev/null && command -v openssl >/dev/null 2>&1; then
+    if command -v openssl >/dev/null 2>&1 && { [[ "${EUID}" -eq 0 && -f "$cert_file" ]] || sudo -n test -f "$cert_file" 2>/dev/null; }; then
       local end_date end_epoch now_epoch days_left
-      end_date="$(sudo -n openssl x509 -in "$cert_file" -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
+      if [[ "${EUID}" -eq 0 ]]; then
+        end_date="$(openssl x509 -in "$cert_file" -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
+      else
+        end_date="$(sudo -n openssl x509 -in "$cert_file" -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
+      fi
       if [[ -n "$end_date" ]]; then
         end_epoch="$(date -d "$end_date" +%s 2>/dev/null || true)"
         now_epoch="$(date +%s)"

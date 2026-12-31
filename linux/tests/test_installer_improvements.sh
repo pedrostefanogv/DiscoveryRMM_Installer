@@ -586,6 +586,30 @@ else
   ok "ensure_installer_user_from_root preservou senha de usuario existente"
 fi
 
+echo "== 21. run_update_stage preserva variaveis globais mesmo com viewport/log ativos =="
+TUI_VIEWPORT_ACTIVE=1
+DISCOVERY_INSTALLER_LOG_FILE="$TEST_TMP/stage_var_test.log"
+tui_viewport_render_header() { return 0; }
+STAGE_MUTATED_VAR=""
+_mutate_stage_var() { STAGE_MUTATED_VAR="persisted_in_parent"; }
+UPDATE_STAGE_RESULTS=()
+UPDATE_STAGE_INDEX=0
+UPDATE_STAGE_TOTAL=1
+run_update_stage "mut" "Testa preservacao de estado" _mutate_stage_var >/dev/null 2>&1
+TUI_VIEWPORT_ACTIVE=0
+expect_eq "$STAGE_MUTATED_VAR" "persisted_in_parent" "run_update_stage executa no shell atual (sem perda de estado por subshell)"
+
+echo "== 22. Regex de mascaramento nao mascara *PATH mas mascara PAT/PRIVATE_KEY/API_KEY =="
+MASK_RE='PASSWORD|PASSWD|SEED|TOKEN|SECRET|EAB|HMAC|SIGNINGKEY|CONNECTIONSTRINGS|PRIVATEKEY|PRIVATE_KEY|ACCESS_KEY|ACCESSKEY|API_KEY|APIKEY|(^|_)PAT($|_)'
+[[ "AGENTPACKAGE__PROFILES__LINUX__BINARYPATH" =~ $MASK_RE ]] && bad "falso positivo em BINARYPATH" || ok "nao mascara BINARYPATH"
+[[ "GITHUB_PAT" =~ $MASK_RE ]] && ok "mascara GITHUB_PAT" || bad "deveria mascarar GITHUB_PAT"
+[[ "SSH_PRIVATE_KEY" =~ $MASK_RE ]] && ok "mascara SSH_PRIVATE_KEY" || bad "deveria mascarar SSH_PRIVATE_KEY"
+[[ "EXTERNAL_API_KEY" =~ $MASK_RE ]] && ok "mascara EXTERNAL_API_KEY" || bad "deveria mascarar EXTERNAL_API_KEY"
+
+echo "== 23. _strip_ansi remove sequencias SGR e modo privado DEC (?25h) =="
+CLEAN_ANSI="$(printf '\033[36mhello\033[0m\033[?25h' | _strip_ansi)"
+expect_eq "$CLEAN_ANSI" "hello" "_strip_ansi remove SGR e ?25h"
+
 echo
 if [[ "$FAILED" -eq 0 ]]; then
   echo "TODOS OS TESTES DE MELHORIAS PASSARAM"

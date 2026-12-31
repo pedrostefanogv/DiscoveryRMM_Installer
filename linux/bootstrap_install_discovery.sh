@@ -476,7 +476,7 @@ _bootstrap_svc_state_badge() {
 
 bootstrap_render_status_panel() {
   local installed="${1:-0}"
-  local host_name os_pretty kernel_rel arch_name uptime_str cores load_str ip_addr
+  local host_name os_pretty kernel_rel arch_name uptime_str cores ip_addr
   host_name="$(hostname -s 2>/dev/null || uname -n 2>/dev/null || echo servidor)"
   os_pretty="Linux"
   [[ -f /etc/os-release ]] && os_pretty="$(awk -F= '/^PRETTY_NAME=/{gsub(/^"|"$/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || echo Linux)"
@@ -493,7 +493,6 @@ bootstrap_render_status_panel() {
     fi
   fi
   cores="$(nproc 2>/dev/null || echo '?')"
-  load_str="$(awk '{print $1 ", " $2 ", " $3}' /proc/loadavg 2>/dev/null || echo n/d)"
   ip_addr=""
   command -v ip >/dev/null 2>&1 && ip_addr="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}' || true)"
   [[ -z "$ip_addr" ]] && command -v hostname >/dev/null 2>&1 && ip_addr="$(hostname -I 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i !~ /^127\./) {print $i; exit}}' || true)"
@@ -520,7 +519,7 @@ bootstrap_render_status_panel() {
 
   local disk_target="/opt" disk_vals="n/d" disk_pct=0 disk_ok=0 disk_raw=""
   [[ -d "$disk_target" ]] || disk_target="/"
-  disk_raw="$(df -hP "$disk_target" 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5); print $3 " / " $2 "|" $4 "|" $5}' || true)"
+  disk_raw="$(df -hP "$disk_target" 2>/dev/null | awk 'NR==2 {p=$(NF-1); gsub(/%/,"",p); print $(NF-3) " / " $(NF-4) "|" $(NF-2) "|" p}' || true)"
   if [[ -n "$disk_raw" ]]; then
     local d_used d_free
     IFS='|' read -r d_used d_free disk_pct <<< "$disk_raw"
@@ -594,17 +593,16 @@ bootstrap_render_status_panel() {
     fi
     local -a svcs=(discovery-api nginx nats-server postgresql redis-server)
     local -a states=()
+    if [[ -e /etc/systemd/system/cloudflared.service || -e /lib/systemd/system/cloudflared.service ]]; then
+      svcs+=(cloudflared)
+    fi
     if command -v systemctl >/dev/null 2>&1; then
-      mapfile -t states < <(systemctl is-active "${svcs[@]}" cloudflared 2>/dev/null || true)
+      mapfile -t states < <(systemctl is-active "${svcs[@]}" 2>/dev/null || true)
     fi
     local i
     for (( i = 0; i < ${#svcs[@]}; i++ )); do
-      svc_line+="$(_bootstrap_svc_state_badge "${svcs[$i]}" "${states[$i]:-unknown}")  "
+      svc_line+="$(_bootstrap_svc_state_badge "${svcs[$i]}" "${states[$i]:-unknown}") "
     done
-    local cf_state="${states[${#svcs[@]}]:-}"
-    if [[ "$cf_state" == "active" || "$cf_state" == "activating" || "$cf_state" == "reloading" ]]; then
-      svc_line+="$(_bootstrap_svc_state_badge "cloudflared" "$cf_state")"
-    fi
     if command -v openssl >/dev/null 2>&1 && { [[ "$EUID" -eq 0 && -f /etc/discovery-api/certs/api-internal.crt ]] || sudo -n test -f /etc/discovery-api/certs/api-internal.crt 2>/dev/null; }; then
       local end_date end_epoch now_epoch days_left
       if [[ "$EUID" -eq 0 ]]; then
@@ -643,12 +641,12 @@ bootstrap_render_status_panel() {
     (( ${#info_lines[@]} > max_lines )) && max_lines="${#info_lines[@]}"
     local idx
     for (( idx = 0; idx < max_lines; idx++ )); do
-      printf ' %s  %s\n' "${BS_LOGO_LINES[$idx]:-                }" "${info_lines[$idx]:-}" >&2
+      printf ' %s  %s\033[K\n' "${BS_LOGO_LINES[$idx]:-                }" "${info_lines[$idx]:-}" >&2
     done
   else
     local line
     for line in "${info_lines[@]}"; do
-      printf ' %s\n' "$line" >&2
+      printf ' %s\033[K\n' "$line" >&2
     done
   fi
   bootstrap_divider
@@ -797,7 +795,7 @@ bootstrap_show_server_info_paginated() {
   local -a p1=() p2=() p3=() p4=() p5=()
 
   local line key val key_up is_secret formatted
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -n "$line" ]] || continue
     line="${line%$'\r'}"
     [[ "$line" =~ ^[[:space:]]*# ]] && continue
@@ -806,7 +804,7 @@ bootstrap_show_server_info_paginated() {
     val="${line#*=}"
     key_up="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
     is_secret=0
-    if [[ "$key_up" =~ PASSWORD|PASSWD|SEED|TOKEN|SECRET|EAB|HMAC|SIGNINGKEY|CONNECTIONSTRINGS|PRIVATEKEY|ACCESS_KEY|ACCESSKEY|PAT ]]; then
+    if [[ "$key_up" =~ PASSWORD|PASSWD|SEED|TOKEN|SECRET|EAB|HMAC|SIGNINGKEY|CONNECTIONSTRINGS|PRIVATEKEY|PRIVATE_KEY|ACCESS_KEY|ACCESSKEY|API_KEY|APIKEY|(^|_)PAT($|_) ]]; then
       is_secret=1
     fi
     if [[ "$is_secret" -eq 1 ]]; then
@@ -855,11 +853,11 @@ bootstrap_show_server_info_paginated() {
 
     local -a current_lines=()
     case "$page_idx" in
-      1) current_lines=("${p1[@]}") ;;
-      2) current_lines=("${p2[@]}") ;;
-      3) current_lines=("${p3[@]}") ;;
-      4) current_lines=("${p4[@]}") ;;
-      5) current_lines=("${p5[@]}") ;;
+      1) current_lines=("${p1[@]+"${p1[@]}"}") ;;
+      2) current_lines=("${p2[@]+"${p2[@]}"}") ;;
+      3) current_lines=("${p3[@]+"${p3[@]}"}") ;;
+      4) current_lines=("${p4[@]+"${p4[@]}"}") ;;
+      5) current_lines=("${p5[@]+"${p5[@]}"}") ;;
     esac
 
     if (( ${#current_lines[@]} == 0 )); then
@@ -935,19 +933,18 @@ choose_operation_mode_interactive() {
     printf '  %s0)%s Sair\n' "$BS_DIM" "$BS_RESET" >&2
     bootstrap_divider
     if (( refresh_secs > 0 )) && [[ -t 0 && -t 2 ]]; then
-      printf ' %sAtualizado %s  |  auto-refresh %ss  |  [r] atualizar agora%s\n' "$BS_DIM" "$(date +%H:%M:%S)" "$refresh_secs" "$BS_RESET" >&2
+      printf ' %sAtualizado %s  |  auto-refresh %ss  |  [r] atualizar agora%s\033[K\n' "$BS_DIM" "$(date +%H:%M:%S)" "$refresh_secs" "$BS_RESET" >&2
     fi
     if [[ -n "$menu_notice" ]]; then
-      printf '%s%s%s\n' "$BS_YELLOW" "$menu_notice" "$BS_RESET" >&2
-      menu_notice=""
+      printf '%s%s%s\033[K\n' "$BS_YELLOW" "$menu_notice" "$BS_RESET" >&2
     fi
 
     local selected_option=""
     if (( refresh_secs > 0 )) && [[ -t 0 && -t 2 ]]; then
-      local first_char="" rest_line="" read_rc=0
+      local read_rc=0
       printf 'Opcao [%s]: ' "$default_option" >&2
       [[ "${TERM:-dumb}" != "dumb" && -z "${DISCOVERY_NO_CLEAR:-}" ]] && printf '\033[J' >&2
-      IFS= read -r -t "$refresh_secs" -n 1 first_char || read_rc=$?
+      IFS= read -r -t "$refresh_secs" selected_option || read_rc=$?
       if (( read_rc > 128 )); then
         is_refresh=1
         continue
@@ -956,13 +953,9 @@ choose_operation_mode_interactive() {
         printf 'exit'
         return 0
       fi
-      if [[ "$first_char" == "" || "$first_char" == $'\n' || "$first_char" == $'\r' ]]; then
-        selected_option=""
-      else
-        IFS= read -r rest_line || true
-        selected_option="${first_char}${rest_line}"
-      fi
+      menu_notice=""
     else
+      menu_notice=""
       read -r -p "Opcao [${default_option}]: " selected_option || { echo >&2; printf 'exit'; return 0; }
     fi
     selected_option="${selected_option:-$default_option}"
@@ -1120,12 +1113,10 @@ cleanup_bootstrap_workdir() {
     rm -rf "$BOOTSTRAP_WORKDIR"
   fi
 }
-trap cleanup_bootstrap_workdir EXIT INT TERM
+trap cleanup_bootstrap_workdir EXIT INT TERM HUP
 
 while true; do
   INSTALLER_ARGS=("${BASE_INSTALLER_ARGS[@]}")
-  BOOTSTRAP_WORKDIR="$INITIAL_BOOTSTRAP_WORKDIR"
-  BOOTSTRAP_WORKDIR_CREATED=0
   BOOTSTRAP_RETURN_TO_MENU=0
   if [[ "$INITIAL_MODE_EXPLICIT" -eq 0 && "$non_interactive" -eq 0 ]]; then
     BOOTSTRAP_RETURN_TO_MENU=1
@@ -1214,12 +1205,15 @@ while true; do
     BOOTSTRAP_WORKDIR_CREATED=1
   fi
 
-  log "Clonando instalador '$INSTALLER_REF' de $BOOTSTRAP_REPO_URL"
-  if ! clone_installer_ref_with_retry "$INSTALLER_REF"; then
-    fail "Nao foi possivel clonar o ref '$INSTALLER_REF' de $BOOTSTRAP_REPO_URL apos 3 tentativas."
+  INSTALLER_PATH="$BOOTSTRAP_WORKDIR/$INSTALLER_RELATIVE_PATH"
+  # Reutiliza o clone na mesma sessao do menu (evita re-clonar do GitHub a cada retorno).
+  if [[ ! -f "$INSTALLER_PATH" ]]; then
+    log "Clonando instalador '$INSTALLER_REF' de $BOOTSTRAP_REPO_URL"
+    if ! clone_installer_ref_with_retry "$INSTALLER_REF"; then
+      fail "Nao foi possivel clonar o ref '$INSTALLER_REF' de $BOOTSTRAP_REPO_URL apos 3 tentativas."
+    fi
   fi
 
-  INSTALLER_PATH="$BOOTSTRAP_WORKDIR/$INSTALLER_RELATIVE_PATH"
   [[ -f "$INSTALLER_PATH" ]] || fail "Instalador ausente no ref '$INSTALLER_REF' ($INSTALLER_RELATIVE_PATH)"
 
   if is_maintenance_mode "$BOOTSTRAP_INSTALL_MODE" && ! installer_supports_maintenance "$INSTALLER_PATH"; then
@@ -1238,7 +1232,6 @@ while true; do
   inst_rc=0
   exec_installer "$INSTALLER_PATH" "${INSTALLER_ARGS[@]}" || inst_rc=$?
   if [[ "$inst_rc" -eq "$BOOTSTRAP_BACK_RC" && "$non_interactive" -eq 0 ]]; then
-    cleanup_bootstrap_workdir
     [[ "$INITIAL_MODE_EXPLICIT" -eq 0 ]] && BOOTSTRAP_INSTALL_MODE=""
     continue
   fi

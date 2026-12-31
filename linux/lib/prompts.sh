@@ -805,7 +805,7 @@ print_prerequisite_plan_summary() {
   local current_node_major=""
   if command -v node >/dev/null 2>&1; then
     current_node_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || true)"
-    if [[ ! "$current_node_major" =~ ^[0-9]+$ ]] || (( current_node_major < 20 )); then
+    if [[ ! "$current_node_major" =~ ^[0-9]+$ ]] || (( current_node_major < 22 )); then
       node_needs_install=1
     fi
   else
@@ -857,11 +857,11 @@ print_selected_configuration_summary() {
   local install_user_display install_user_password_display=""
   if [[ -n "${DISCOVERY_INSTALL_USER:-}" ]]; then
     install_user_display="$DISCOVERY_INSTALL_USER"
-    if [[ -n "${DISCOVERY_INSTALL_USER_PASSWORD:-}" ]]; then
+    if [[ -n "${DISCOVERY_INSTALL_USER_PASSWORD:-}" || "${DISCOVERY_ROOT_BOOTSTRAPPED:-0}" -eq 1 ]]; then
       if [[ "${DISCOVERY_INSTALL_USER_PASSWORD_AUTO:-0}" -eq 1 ]]; then
         install_user_password_display="gerada automaticamente (anote a senha exibida no inicio)"
       else
-        install_user_password_display="definida pelo operador"
+        install_user_password_display="definida pelo operador / preservada"
       fi
     else
       install_user_password_display="nao definida"

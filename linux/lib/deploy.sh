@@ -2132,6 +2132,8 @@ update_nats_environment_file() {
     !/^Nats__XKeySeed=/ &&
     !/^Nats__AccountPublicKey=/ &&
     !/^Nats__XKeyPublicKey=/ &&
+    !/^Nats__ServerPublicKey=/ &&
+    !/^# Credenciais ficam em Nats__AuthUser\/Nats__AuthPassword/ &&
     !/^NATS_JS_ENABLED=/ &&
     !/^NATS_JS_STORE_DIR=/ &&
     !/^NATS_JS_MAX_MEMORY_STORE=/ &&
