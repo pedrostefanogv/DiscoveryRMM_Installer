@@ -953,7 +953,8 @@ choose_operation_mode_interactive() {
         continue
       elif (( read_rc != 0 )); then
         echo >&2
-        exit 0
+        printf 'exit'
+        return 0
       fi
       if [[ "$first_char" == "" || "$first_char" == $'\n' || "$first_char" == $'\r' ]]; then
         selected_option=""
@@ -962,7 +963,7 @@ choose_operation_mode_interactive() {
         selected_option="${first_char}${rest_line}"
       fi
     else
-      read -r -p "Opcao [${default_option}]: " selected_option || { echo >&2; exit 0; }
+      read -r -p "Opcao [${default_option}]: " selected_option || { echo >&2; printf 'exit'; return 0; }
     fi
     selected_option="${selected_option:-$default_option}"
     selected_option="$(printf '%s' "$selected_option" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -1003,7 +1004,8 @@ choose_operation_mode_interactive() {
         return
         ;;
       0|sair|exit|quit)
-        exit 0
+        printf 'exit'
+        return 0
         ;;
       *)
         menu_notice="Opcao invalida: '$selected_option'. Use 1-5 ou 0 para sair."
@@ -1133,6 +1135,9 @@ while true; do
     while true; do
       if [[ -z "$BOOTSTRAP_INSTALL_MODE" ]]; then
         BOOTSTRAP_INSTALL_MODE="$(choose_operation_mode_interactive)"
+      fi
+      if [[ -z "$BOOTSTRAP_INSTALL_MODE" || "$BOOTSTRAP_INSTALL_MODE" == "exit" ]]; then
+        exit 0
       fi
       if is_maintenance_mode "$BOOTSTRAP_INSTALL_MODE"; then
         break
